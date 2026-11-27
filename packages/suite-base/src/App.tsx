@@ -43,6 +43,7 @@ import ExtensionMarketplaceProvider from "./providers/ExtensionMarketplaceProvid
 import PanelCatalogProvider from "./providers/PanelCatalogProvider";
 import { LaunchPreference } from "./screens/LaunchPreference";
 import { IExtensionLoader } from "./services/extension/IExtensionLoader";
+import { SaveNewLayout } from "./services/LayoutManager/LayoutManager";
 
 export type AppProps = CustomWindowControlsProps & {
   appConfiguration: IAppConfiguration;
@@ -51,6 +52,8 @@ export type AppProps = CustomWindowControlsProps & {
   deepLinks: string[];
   extensionLoaders: readonly IExtensionLoader[];
   layoutLoaders: readonly LayoutLoader[];
+  initialLayout?: SaveNewLayout;
+  showOpenDialogOnStartup?: boolean;
   nativeAppMenu?: INativeAppMenu;
   nativeWindow?: INativeWindow;
   enableLaunchPreferenceScreen?: boolean;
@@ -106,7 +109,9 @@ export function App(props: AppProps): React.JSX.Element {
 
   // Alerts provider also must come before other, dependent contexts.
   providers.unshift(<AlertsContextProvider />);
-  providers.unshift(<CurrentLayoutProvider loaders={layoutLoaders} />);
+  providers.unshift(
+    <CurrentLayoutProvider loaders={layoutLoaders} initialLayout={props.initialLayout} />,
+  );
   providers.unshift(<LayoutManagerProvider />);
   // The layout manager stores favorites in the user profile, so it is nested inside it.
   providers.unshift(<UserProfileLocalStorageProvider />);
@@ -149,6 +154,7 @@ export function App(props: AppProps): React.JSX.Element {
                       <PanelCatalogProvider>
                         <Workspace
                           deepLinks={deepLinks}
+                          showOpenDialogOnStartup={props.showOpenDialogOnStartup}
                           appBarLeftInset={props.appBarLeftInset}
                           onAppBarDoubleClick={props.onAppBarDoubleClick}
                           showCustomWindowControls={props.showCustomWindowControls}

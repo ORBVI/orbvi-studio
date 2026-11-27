@@ -15,6 +15,7 @@ import {
   IDataSourceFactory,
   IdbExtensionLoader,
   McapLocalDataSourceFactory,
+  ORBVI_WORKSPACE,
   OsContext,
   RemoteDataSourceFactory,
   Ros1LocalBagDataSourceFactory,
@@ -158,6 +159,8 @@ export default function Root(props: RootProps): React.JSX.Element {
       appConfiguration={appConfiguration}
       extensionLoaders={extensionLoaders}
       layoutLoaders={layoutLoaders}
+      initialLayout={ORBVI_WORKSPACE}
+      showOpenDialogOnStartup={false}
       nativeAppMenu={nativeAppMenu}
       nativeWindow={nativeWindow}
       enableGlobalCss

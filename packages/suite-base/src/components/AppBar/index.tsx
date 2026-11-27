@@ -20,7 +20,7 @@ import tc from "tinycolor2";
 import { makeStyles } from "tss-react/mui";
 
 import { AppSetting } from "@lichtblick/suite-base/AppSetting";
-import { LichtblickLogo } from "@lichtblick/suite-base/components/LichtblickLogo";
+import orbviLogo from "@lichtblick/suite-base/assets/orbvi-logo.png";
 import { MemoryUseIndicator } from "@lichtblick/suite-base/components/MemoryUseIndicator";
 import Stack from "@lichtblick/suite-base/components/Stack";
 import { useAppContext } from "@lichtblick/suite-base/context/AppContext";
@@ -79,6 +79,12 @@ const useStyles = makeStyles<{ debugDragRegion?: boolean }, "avatar">()(
           color: "currentColor",
           opacity: theme.palette.action.disabledOpacity,
         },
+      },
+      logoImage: {
+        display: "block",
+        width: 56,
+        height: "1em",
+        objectFit: "contain",
       },
       dropDownIcon: {
         fontSize: "12px !important",
@@ -217,7 +223,7 @@ export function AppBar(props: AppBarProps): React.JSX.Element {
                   setAppMenuEl(event.currentTarget);
                 }}
               >
-                <LichtblickLogo fontSize="inherit" color="inherit" />
+                <img className={classes.logoImage} src={orbviLogo} alt="" />
                 <ChevronDown12Regular
                   className={classes.dropDownIcon}
                   primaryFill={theme.palette.appBar.text}

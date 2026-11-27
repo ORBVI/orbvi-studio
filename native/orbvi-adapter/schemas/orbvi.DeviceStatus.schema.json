@@ -1,0 +1,91 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "orbvi.DeviceStatus",
+  "type": "object",
+  "required": [
+    "device_name",
+    "product",
+    "device_model",
+    "device_sn",
+    "hardware_profile",
+    "app_version",
+    "sdk_version",
+    "capabilities",
+    "state",
+    "active_sessions",
+    "time_synced",
+    "time_source",
+    "calibration_version",
+    "calibration_hash",
+    "streams"
+  ],
+  "properties": {
+    "device_name": { "type": "string" },
+    "product": { "type": "string" },
+    "device_model": { "type": "string" },
+    "device_sn": { "type": "string" },
+    "hardware_profile": { "type": "string" },
+    "app_version": { "type": "string" },
+    "sdk_version": { "type": "string" },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "state",
+          "status",
+          "blocked_reason",
+          "note"
+        ],
+        "properties": {
+          "name": { "type": "string" },
+          "state": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "unsupported",
+              "temporarily_unavailable",
+              "unknown"
+            ]
+          },
+          "status": { "type": "string" },
+          "blocked_reason": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "state": { "type": "string" },
+    "active_sessions": { "type": "integer", "minimum": 0 },
+    "time_synced": { "type": "boolean" },
+    "time_source": { "type": "string" },
+    "calibration_version": { "type": "string" },
+    "calibration_hash": { "type": "string" },
+    "streams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "stream_id",
+          "status",
+          "target_rate_hz",
+          "observed_rate_hz",
+          "dropped_frames",
+          "parse_errors",
+          "latency_ms",
+          "blocked_reason"
+        ],
+        "properties": {
+          "stream_id": { "type": "string" },
+          "status": { "type": "string" },
+          "target_rate_hz": { "type": "number" },
+          "observed_rate_hz": { "type": "number" },
+          "dropped_frames": { "type": "integer", "minimum": 0 },
+          "parse_errors": { "type": "integer", "minimum": 0 },
+          "latency_ms": { "type": "number", "minimum": 0 },
+          "blocked_reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

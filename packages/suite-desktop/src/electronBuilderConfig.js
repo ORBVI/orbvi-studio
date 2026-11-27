@@ -7,15 +7,33 @@
 
 const { version: electronVersion } = require("electron/package.json");
 const path = require("path");
+const fs = require("fs");
 
 /**
  * @param {{appPath: string}} params
  * @returns {import("electron-builder").Configuration}
  */
 function makeElectronBuilderConfig(params) {
+  const adapterStage = path.resolve(__dirname, "../../../native/orbvi-adapter/stage");
+  const adapterResources = fs.existsSync(adapterStage)
+    ? [
+        {
+          from: adapterStage,
+          to: "orbvi-adapter",
+          filter: [
+            "bin/orbvi_studio",
+            "bin/orbvi_studio.exe",
+            "bin/orbvi_studio_demo*",
+            "bin/*.dll",
+            "lib/**/*",
+          ],
+        },
+      ]
+    : [];
   return {
     electronVersion,
-    appId: "dev.lichtblick.suite",
+    appId: "org.orbvi.studio",
+    extraResources: adapterResources,
     npmRebuild: false,
     asar: true,
     files: ["**/*", "!**/node_modules/**"],

@@ -8,6 +8,7 @@
 
 import { render } from "@testing-library/react";
 
+import orbviLogo from "@lichtblick/suite-base/assets/orbvi-logo.png";
 import MockMessagePipelineProvider from "@lichtblick/suite-base/components/MessagePipeline/MockMessagePipelineProvider";
 import MultiProvider from "@lichtblick/suite-base/components/MultiProvider";
 import StudioToastProvider from "@lichtblick/suite-base/components/StudioToastProvider";
@@ -40,6 +41,19 @@ function Wrapper({ children }: React.PropsWithChildren): React.JSX.Element {
 }
 
 describe("<AppBar />", () => {
+  it("displays the ORBVI logo on the app menu button", async () => {
+    const root = render(
+      <Wrapper>
+        <AppBar />
+      </Wrapper>,
+    );
+
+    const menuButton = await root.findByRole("button", { name: "Menu" });
+    const logo = menuButton.querySelector("img");
+    expect(logo?.getAttribute("src")).toBe(orbviLogo);
+    expect(logo?.getAttribute("alt")).toBe("");
+  });
+
   it("calls functions for custom window controls", async () => {
     const mockMinimize = jest.fn();
     const mockMaximize = jest.fn();

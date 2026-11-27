@@ -1,0 +1,10 @@
+#pragma once
+
+#include <string_view>
+
+namespace orbvi_studio {
+
+inline constexpr std::string_view kDeviceStatusSchema =
+    R"orbvi_schema(@ORBVI_DEVICE_STATUS_SCHEMA_JSON@)orbvi_schema";
+
+}  // namespace orbvi_studio

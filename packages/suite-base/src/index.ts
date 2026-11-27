@@ -12,6 +12,7 @@
 /// <reference types="./typings" />
 
 export { App } from "./App";
+export { ORBVI_WORKSPACE } from "./panels/OrbviStudio/workspace";
 export { SharedRoot } from "./SharedRoot";
 export { StudioApp } from "./StudioApp";
 export type { NetworkInterface, OsContext } from "./OsContext";

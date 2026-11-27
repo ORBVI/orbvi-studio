@@ -10,6 +10,7 @@ export type InjectedSidebarItem = [SidebarItemKey, SidebarItem];
 
 export type WorkspaceProps = CustomWindowControlsProps & {
   deepLinks?: readonly string[];
+  showOpenDialogOnStartup?: boolean;
   appBarLeftInset?: number;
   onAppBarDoubleClick?: () => void;
 
