@@ -19,6 +19,7 @@ import getDevModeIcon from "./getDevModeIcon";
 import { getFilesToOpen } from "./getFilesToOpen";
 import injectFilesToOpen from "./injectFilesToOpen";
 import installChromeExtensions from "./installChromeExtensions";
+import { orbviBridgeDeepLink, startOrbviAdapter } from "./orbviAdapter";
 import { parseCLIFlags } from "./parseCLIFlags";
 import {
   registerRosPackageProtocolHandlers,
@@ -245,7 +246,18 @@ export async function main(): Promise<void> {
     // create the initial window now to display to the user immediately
     // loading the app url happens at the end of ready to ensure we've setup all the handlers, settings, etc
     log.debug(`Elapsed (ms) until new StudioWindow: ${Date.now() - start}`);
-    const initialWindow = new StudioWindow([...deepLinks, ...openUrls]);
+    const useDemo = parsedCLIFlags["orbvi-demo"] === "1";
+    const requestedPort = Number(parsedCLIFlags["orbvi-bridge-port"]);
+    const port =
+      Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort <= 65535
+        ? requestedPort
+        : 18765;
+    startOrbviAdapter({ useDemo, port });
+    const initialLinks = [...deepLinks, ...openUrls];
+    if (initialLinks.length === 0 && filesToOpen.length === 0) {
+      initialLinks.push(orbviBridgeDeepLink(port));
+    }
+    const initialWindow = new StudioWindow(initialLinks);
 
     registerRosPackageProtocolHandlers();
 
@@ -316,7 +328,7 @@ export async function main(): Promise<void> {
       // On macOS it's common to re-create a window in the app when the
       // dock icon is clicked and there are no other windows open.
       if (BrowserWindow.getAllWindows().length === 0) {
-        new StudioWindow().load();
+        new StudioWindow(filesToOpen.length === 0 ? [orbviBridgeDeepLink(port)] : []).load();
       }
     });
 

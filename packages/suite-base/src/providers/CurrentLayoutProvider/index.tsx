@@ -55,6 +55,7 @@ import { findFavoriteLayout } from "@lichtblick/suite-base/providers/CurrentLayo
 import { AppEvent } from "@lichtblick/suite-base/services/IAnalytics";
 import { LayoutLoader } from "@lichtblick/suite-base/services/ILayoutLoader";
 import { LayoutManagerEventTypes } from "@lichtblick/suite-base/services/ILayoutManager";
+import { SaveNewLayout } from "@lichtblick/suite-base/services/LayoutManager/LayoutManager";
 import { PanelConfig, PlaybackConfig, UserScripts } from "@lichtblick/suite-base/types/panels";
 import { windowAppURLState } from "@lichtblick/suite-base/util/appURLState";
 import { getPanelTypeFromId } from "@lichtblick/suite-base/util/layout";
@@ -71,8 +72,10 @@ const log = Logger.getLogger(__filename);
 export default function CurrentLayoutProvider({
   children,
   loaders = [],
+  initialLayout = DEFAULT_LAYOUT,
 }: React.PropsWithChildren<{
   loaders?: readonly LayoutLoader[];
+  initialLayout?: SaveNewLayout;
 }>): React.JSX.Element {
   const { enqueueSnackbar } = useSnackbar();
   const { getUserProfile, setUserProfile } = useUserProfileStorage();
@@ -386,7 +389,7 @@ export default function CurrentLayoutProvider({
       return;
     }
 
-    const defaultLayout = await layoutManager.saveNewLayout(DEFAULT_LAYOUT);
+    const defaultLayout = await layoutManager.saveNewLayout(initialLayout);
     await setSelectedLayoutId(defaultLayout.id);
 
     // eslint-disable-next-line react-hooks/exhaustive-deps

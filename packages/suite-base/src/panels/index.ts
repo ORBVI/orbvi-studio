@@ -9,6 +9,7 @@ import { TFunction } from "i18next";
 
 import { PanelInfo } from "@lichtblick/suite-base/context/PanelCatalogContext";
 
+import { ORBVI_PANEL_TYPE, ORBVI_WORKSPACE_NAME } from "./OrbviStudio/workspace";
 import { TAB_PANEL_TYPE } from "../util/constants";
 import dataSourceInfoThumbnail from "./DataSourceInfo/thumbnail.png";
 import diagnosticStatusThumbnail from "./DiagnosticStatus/assets/diagnostic-status.png";
@@ -33,6 +34,12 @@ import userScriptEditorThumbnail from "./UserScriptEditor/thumbnail.png";
 import variableSliderThumbnail from "./VariableSlider/thumbnail.png";
 
 export const getBuiltin: (t: TFunction<"panels">) => PanelInfo[] = (t) => [
+  {
+    title: ORBVI_WORKSPACE_NAME,
+    type: ORBVI_PANEL_TYPE,
+    description: "Connect to ORBVI devices and view their live data.",
+    module: async () => await import("./OrbviStudio"),
+  },
   {
     title: t("3D"),
     type: "3D",

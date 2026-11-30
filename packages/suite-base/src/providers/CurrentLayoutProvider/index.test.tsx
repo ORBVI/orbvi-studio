@@ -22,6 +22,7 @@ import {
   useCurrentLayoutSelector,
 } from "@lichtblick/suite-base/context/CurrentLayoutContext";
 import LayoutManagerContext from "@lichtblick/suite-base/context/LayoutManagerContext";
+import { ORBVI_WORKSPACE } from "@lichtblick/suite-base/panels/OrbviStudio/workspace";
 import {
   UserProfileStorage,
   UserProfileStorageContext,
@@ -35,6 +36,7 @@ import {
   MAX_SUPPORTED_LAYOUT_VERSION,
 } from "@lichtblick/suite-base/providers/CurrentLayoutProvider/constants";
 import { ILayoutManager, LayoutFavorites } from "@lichtblick/suite-base/services/ILayoutManager";
+import { SaveNewLayout } from "@lichtblick/suite-base/services/LayoutManager/LayoutManager";
 import { TelemetryBuilder } from "@lichtblick/suite-base/util/telemetry/builders/TelemetryBuilder";
 import { TelemetryMock } from "@lichtblick/suite-base/util/telemetry/builders/types";
 import { setTelemetrySink } from "@lichtblick/suite-base/util/telemetry/globalTelemetry";
@@ -97,10 +99,12 @@ function makeMockUserProfile() {
 }
 
 function renderTest({
+  initialLayout,
   mockLayoutManager,
   mockUserProfile,
   mockAppParameters = {},
 }: {
+  initialLayout?: SaveNewLayout;
   mockLayoutManager: ILayoutManager;
   mockUserProfile: UserProfileStorage;
   mockAppParameters?: Record<string, string>;
@@ -132,7 +136,7 @@ function renderTest({
             <SnackbarProvider>
               <LayoutManagerContext.Provider value={mockLayoutManager}>
                 <UserProfileStorageContext.Provider value={mockUserProfile}>
-                  <CurrentLayoutProvider loaders={[]}>
+                  <CurrentLayoutProvider initialLayout={initialLayout} loaders={[]}>
                     {children}
                     <CurrentLayoutSyncAdapter />
                   </CurrentLayoutProvider>
@@ -772,6 +776,31 @@ describe("CurrentLayoutProvider", () => {
       expect(localOnlyManager.saveNewLayout).toHaveBeenCalledWith(
         expect.objectContaining({ name: "Default", permission: "CREATOR_WRITE" }),
       );
+    });
+
+    it("creates and selects the supplied startup workspace in an empty profile", async () => {
+      const layout = {
+        id: "workspace",
+        name: ORBVI_WORKSPACE.name,
+        baseline: { data: ORBVI_WORKSPACE.data, updatedAt: new Date(10).toISOString() },
+      };
+      const localOnlyManager = makeMockLayoutManager();
+      localOnlyManager.getLayouts.mockResolvedValue([]);
+      localOnlyManager.saveNewLayout.mockResolvedValue(layout);
+      localOnlyManager.getLayout.mockResolvedValue(layout);
+      mockUserProfile.setUserProfile.mockResolvedValue(undefined);
+
+      const { result } = renderTest({
+        initialLayout: ORBVI_WORKSPACE,
+        mockLayoutManager: localOnlyManager,
+        mockUserProfile,
+      });
+
+      await waitFor(() => {
+        expect(result.current.layoutState.selectedLayout?.data).toEqual(ORBVI_WORKSPACE.data);
+      });
+      expect(localOnlyManager.saveNewLayout).toHaveBeenCalledWith(ORBVI_WORKSPACE);
+      expect(mockUserProfile.setUserProfile).toHaveBeenCalledWith({ currentLayoutId: layout.id });
     });
   });
 

@@ -1,0 +1,14 @@
+diff --git a/rust/foxglove/src/websocket/server.rs b/rust/foxglove/src/websocket/server.rs
+index 4d624d1..09f4e3e 100644
+--- a/rust/foxglove/src/websocket/server.rs
++++ b/rust/foxglove/src/websocket/server.rs
+@@ -613,6 +613,9 @@ impl Server {
+     /// - Advertise existing services
+     /// - Listen for client messages
+     async fn handle_connection(self: Arc<Self>, stream: TcpStream, addr: SocketAddr) {
++        if let Err(err) = stream.set_nodelay(true) {
++            tracing::warn!("Failed to set TCP_NODELAY for client {addr}: {err}");
++        }
+         let stream = match self.stream_config.accept(stream).await {
+             Ok(maybe_tls_stream) => maybe_tls_stream,
+             Err(e) => {

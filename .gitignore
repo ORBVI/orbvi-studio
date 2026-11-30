@@ -38,3 +38,7 @@ test-results/*
 .scannerwork
 eslint-report.json
 blob-report/*
+
+# ORBVI native builds and package staging
+/native/orbvi-adapter/build*/
+/native/orbvi-adapter/stage/
