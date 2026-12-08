@@ -4,9 +4,9 @@
 #include <filesystem>
 
 namespace orbvi_studio {
-bool RecordingRequiresStream(DeviceTransport transport, orbvi_sdk::StreamId stream) {
+bool RecordingRequiresStream(DeviceTransport, orbvi_sdk::StreamId stream) {
   return stream == orbvi_sdk::StreamId::RawFisheye ||
-         (transport != DeviceTransport::Uvc && stream == orbvi_sdk::StreamId::Imu);
+         stream == orbvi_sdk::StreamId::Imu;
 }
 
 namespace {
@@ -47,7 +47,7 @@ void RecordingSession::CopyStats(RecordingStatus* status) const {
   if (!s.last_error.empty()) status->last_error = s.last_error;
 }
 RecordingStatus RecordingSession::Start(const RecordingCommand& command,
-                                        const DeviceEndpoint& endpoint) {
+                                        const DeviceEndpoint&) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (recorder_) {
     auto rejected = status_;
@@ -81,30 +81,14 @@ RecordingStatus RecordingSession::Start(const RecordingCommand& command,
   if (error) return fail("PATH_IO_ERROR", "无法创建录包目录：" + error.message());
   orbvi_sdk::McapRecordingOptions options;
   options.path = command.path;
-  const auto mode = endpoint.transport == DeviceTransport::Uvc
-      ? orbvi_sdk::McapRecordingMode::ImagesOnly
-      : orbvi_sdk::McapRecordingMode::ImagesAndImu;
-  // UVC-only has no frozen product identity. Its recorder product is an
-  // explicit user declaration, never inferred from an atlas layout/platform.
-  auto product = orbvi_sdk::McapRecordingProduct::Auto;
+  const auto mode = orbvi_sdk::McapRecordingMode::ImagesAndImu;
+  const auto product = orbvi_sdk::McapRecordingProduct::Auto;
   orbvi_sdk::MetadataMap snapshots;
-  if (endpoint.transport == DeviceTransport::Uvc) {
-    if (endpoint.uvc_product == "4v-lite") {
-      product = orbvi_sdk::McapRecordingProduct::FourVLite;
-    } else if (endpoint.uvc_product == "4p") {
-      product = orbvi_sdk::McapRecordingProduct::FourP;
-    } else {
-      return fail("INVALID_PRODUCT", "UVC 录包需要显式选择 4V Lite 或 4P 产品");
-    }
-    snapshots["studio_product_identity_source"] = "user_selected_unverified";
-    snapshots["studio_selected_product"] = endpoint.uvc_product;
-  }
   // Open uses the bridge's existing SDK subscriptions; Start would subscribe twice.
   auto opened = orbvi_sdk::McapRecorder::Open(options, snapshots, mode, product);
   if (!opened.ok())
     return fail(orbvi_sdk::ToString(opened.error().code), opened.error().message);
   recorder_.emplace(std::move(opened.value()));
-  uvc_only_ = endpoint.transport == DeviceTransport::Uvc;
   status_.state = "recording";
   status_.message = "SDK 正在录包；文件完成后写入指定路径";
   CopyStats(&status_);
@@ -161,34 +145,16 @@ void RecordingSession::Record(const orbvi_sdk::FrameDelivery& delivery) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (recorder_) {
     const auto& frame = delivery.frame;
-    std::optional<orbvi_sdk::FrameDelivery> uncalibrated_uvc;
-    // Current UVC-only deliveries contain no calibration references, whereas
-    // McapRecorder's public validation requires an explicit uncalibrated raw
-    // declaration. Adapt only that absence; never repair partial/contradictory
-    // metadata, assign device identity, or mutate the live SDK delivery.
-    if (uvc_only_ && frame.peer_contract == orbvi_sdk::PeerContract::Current &&
-        frame.header.stream_id == orbvi_sdk::StreamId::RawFisheye &&
-        frame.header.format == orbvi_sdk::FrameFormat::RawAtlasMjpeg &&
-        frame.metadata.count("calibration_version") == 0 &&
-        frame.metadata.count("calibration_hash") == 0 &&
-        frame.metadata.count("calibration_status") == 0) {
-      uncalibrated_uvc = delivery;
-      auto& metadata = uncalibrated_uvc->frame.metadata;
-      metadata["calibration_version"] = "";
-      metadata["calibration_hash"] = "";
-      metadata["calibration_status"] = "not_applied";
-    }
-    const auto& candidate = uncalibrated_uvc ? *uncalibrated_uvc : delivery;
     if (frame.peer_contract == orbvi_sdk::PeerContract::Current &&
         frame.header.stream_id == orbvi_sdk::StreamId::RawFisheye &&
         frame.header.format == orbvi_sdk::FrameFormat::RawAtlasMjpeg &&
-        !HasRawAtlasCalibration(candidate.frame.metadata)) {
+        !HasRawAtlasCalibration(frame.metadata)) {
       ++rejected_calibration_frames_;
       status_.last_error = "Raw Atlas 标定元数据不完整";
       status_.error_code = orbvi_sdk::ToString(orbvi_sdk::SdkErrorCode::MetadataMismatch);
       return;
     }
-    const auto result = recorder_->record(candidate);
+    const auto result = recorder_->record(delivery);
     if (!result.ok()) {
       status_.last_error = result.error().message;
       status_.error_code = orbvi_sdk::ToString(result.error().code);

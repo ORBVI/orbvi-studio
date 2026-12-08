@@ -1,4 +1,6 @@
-import { Immutable, MessageEvent, PanelExtensionContext, Topic } from "@lichtblick/suite";
+// SPDX-FileCopyrightText: Copyright (C) 2023-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)<lichtblick@bmwgroup.com>
+// SPDX-License-Identifier: MPL-2.0
+
 import {
   ReactElement,
   SyntheticEvent,
@@ -9,6 +11,8 @@ import {
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
+
+import { Immutable, MessageEvent, PanelExtensionContext, Topic } from "@lichtblick/suite";
 
 import { FourVlDashboard } from "./FourVlDashboard";
 import { ImageControls, ImageSettingsButton } from "./ImageControls";
@@ -96,17 +100,6 @@ const RAW_CAMERAS = [
   ...camera,
   topic: `/orbvi/raw/${camera.id}/image/compressed`,
 }));
-
-// UVC-only is identity-free diagnostic input. Never claim a mounting direction.
-function uvcCamera(index: number) {
-  return {
-    id: `camera_${index}`,
-    label: `相机 ${index}`,
-    topic: `/orbvi/raw/camera_${index}/image/compressed`,
-  };
-}
-
-const UVC_CAMERAS = [0, 1, 2, 3].map(uvcCamera);
 
 const STEREO_DIRECTIONS = [
   { id: "front", label: "前", pairLabel: "1–2 前右" },
@@ -227,9 +220,6 @@ export function imageTopicsForView(
   view: ImageView,
   transport: DeviceTransport = "network",
 ): string[] {
-  if (transport === "uvc") {
-    return view === "raw" ? UVC_CAMERAS.map(({ topic }) => topic) : [];
-  }
   if (view === "densePointCloud" && transport !== "network") {
     return [];
   }
@@ -277,7 +267,6 @@ export function shouldCloseImagePage(
 
 const IMAGE_TOPICS = [
   ...imageTopicsForView("raw"),
-  ...imageTopicsForView("raw", "uvc"),
   ...imageTopicsForView("stereo"),
   PANORAMA_TOPIC,
   BEV_TOPIC,
@@ -823,7 +812,7 @@ export function ImagePage({
     setLayoutPreferences(updated);
     onLayoutPreferencesChange(updated);
   };
-  const cameras = transport === "uvc" ? UVC_CAMERAS : RAW_CAMERAS;
+  const cameras = RAW_CAMERAS;
   const capabilityName = VIEW_CAPABILITIES[view];
   const selectedCapability =
     capabilityName == undefined
@@ -1283,9 +1272,7 @@ export function ConnectionConsole({
             }}
           >
             <option value="network">4V · 网口</option>
-            <option value="uvc">4V Lite · UVC 诊断</option>
-            <option value="uvc-vendor-bulk">4V Lite · UVC + Bulk</option>
-            <option value="bulk">4V Lite · USB Full Bulk</option>
+            <option value="bulk">4V Lite · USB</option>
           </select>
         </label>
       </div>
@@ -1528,7 +1515,7 @@ export function OrbviStudioPanel({ context }: { context: PanelExtensionContext }
     restoreStudioLayoutState(context.initialState),
   );
   const transport = panel.connection?.transport ?? config.transport;
-  const devicePreset = deviceLayoutPreset(panel.status, transport);
+  const devicePreset = deviceLayoutPreset(panel.status);
   const useDashboard = studioLayout.viewerMode === devicePreset;
   const dashboardPreset = studioLayout.viewerMode === "single" ? "4vl" : studioLayout.viewerMode;
   const dashboardLayoutKey = DEVICE_LAYOUT_KEYS[dashboardPreset];
@@ -1540,11 +1527,9 @@ export function OrbviStudioPanel({ context }: { context: PanelExtensionContext }
     }));
   };
   // Split/size changes must not unsubscribe and restart the SDK data streams.
-  const displayedImageView = transport === "uvc" ? "raw" : imageView;
-  const activeViewKey =
-    useDashboard && transport !== "uvc"
-      ? dashboardLayout.tiles.map(({ view }) => view).join(",")
-      : displayedImageView;
+  const activeViewKey = useDashboard
+    ? dashboardLayout.tiles.map(({ view }) => view).join(",")
+    : imageView;
   const activeViews = useMemo(() => activeViewKey.split(",") as ImageView[], [activeViewKey]);
   const [recordingPath, setRecordingPath] = useState("");
   const [recordingError, setRecordingError] = useState<string | undefined>();
@@ -1935,9 +1920,7 @@ export function OrbviStudioPanel({ context }: { context: PanelExtensionContext }
   );
 
   const connected = panel.connection?.state === "connected";
-  const uvcSessionVisible =
-    transport === "uvc" && (connected || (showImages && panel.connection?.state === "retrying"));
-  if (panel.status == undefined && !uvcSessionVisible) {
+  if (panel.status == undefined) {
     return (
       <EmptyState
         connectionConsole={connectionConsole}
@@ -1947,7 +1930,7 @@ export function OrbviStudioPanel({ context }: { context: PanelExtensionContext }
     );
   }
 
-  const status = panel.status ?? normalizeDeviceStatus(undefined);
+  const status = panel.status;
   const imageControlsProps = {
     connected,
     transport,
@@ -2068,19 +2051,6 @@ export function OrbviStudioPanel({ context }: { context: PanelExtensionContext }
             }}
             onChange={updateDashboardLayout}
             renderTile={(tile, index) => {
-              if (tile.uvcCameraIndex != undefined) {
-                const camera = uvcCamera(tile.uvcCameraIndex);
-                return (
-                  <ImageTile
-                    connected={connected}
-                    frame={panel.images[camera.topic]}
-                    identity="原始鱼眼"
-                    label={camera.label}
-                    nowMs={heartbeatClockMs}
-                    topic={camera.topic}
-                  />
-                );
-              }
               const updateTile = (next: Partial<typeof tile>) => {
                 setStudioLayout((previous) => ({
                   ...previous,
@@ -2105,12 +2075,7 @@ export function OrbviStudioPanel({ context }: { context: PanelExtensionContext }
             }}
           />
         ) : (
-          renderImageView(
-            displayedImageView,
-            layoutPreferences,
-            setLayoutPreferences,
-            selectImageView,
-          )
+          renderImageView(imageView, layoutPreferences, setLayoutPreferences, selectImageView)
         )
       ) : (
         <>

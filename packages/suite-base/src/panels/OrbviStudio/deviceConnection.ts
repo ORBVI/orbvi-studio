@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (C) 2023-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)<lichtblick@bmwgroup.com>
+// SPDX-License-Identifier: MPL-2.0
+
 export const DEVICE_CONNECTION_COMMAND_TOPIC = "/orbvi/bridge/connect";
 export const DEVICE_CONNECTION_COMMAND_SCHEMA = "orbvi.DeviceConnectionCommand";
 export const DEVICE_CONNECTION_STATUS_TOPIC = "/orbvi/bridge/connection";
@@ -5,12 +8,10 @@ export const DEVICE_CONNECTION_STATUS_TOPIC = "/orbvi/bridge/connection";
 export const DEFAULT_4V_LITE_USB_VID = 0x3652;
 export const DEFAULT_4V_LITE_USB_PID = 0x1055;
 
-export type DeviceTransport = "network" | "uvc" | "uvc-vendor-bulk" | "bulk";
+export type DeviceTransport = "network" | "bulk";
 
-export function isUsbTransport(
-  transport: unknown,
-): transport is Exclude<DeviceTransport, "network"> {
-  return transport === "uvc" || transport === "uvc-vendor-bulk" || transport === "bulk";
+export function isUsbTransport(transport: unknown): transport is "bulk" {
+  return transport === "bulk";
 }
 
 export type DeviceConnectionConfig = {
@@ -27,13 +28,12 @@ export type DeviceConnectionAction = "connect" | "disconnect";
 export type DeviceConnectionCommand = {
   action: DeviceConnectionAction;
   request_id: string;
-  host: string;
-  port: number;
+  host?: string;
+  port?: number;
   transport?: DeviceTransport;
   usb_vendor_id?: number;
   usb_product_id?: number;
   usb_serial?: string;
-  uvc_product?: string;
 };
 
 export type DeviceConnectionState =
@@ -113,13 +113,7 @@ function controlPlaneErrorMessage(errorCode?: string, transport?: DeviceTranspor
     switch (normalizedErrorCode(errorCode)) {
       case "PROTOCOLTRANSPORTUNAVAILABLE":
       case "IMAGETRANSPORTUNAVAILABLE":
-        if (transport === "bulk") {
-          return "设备固件或 USB 接口不支持 Full Bulk，请升级匹配固件；不会回退到 UVC 或网口";
-        }
-        if (transport === "uvc-vendor-bulk") {
-          return "UVC + Bulk 接口不可用，请检查 USB 连接、访问权限和固件模式";
-        }
-        return "UVC 图像接口不可用，请检查 USB 线缆、序列号和访问权限";
+        return "设备固件或 USB 接口不支持 Full Bulk，请升级匹配固件；不会回退到网口";
       case "USBSUPERSPEEDREQUIRED":
         return "请使用 USB 3.0 SuperSpeed 连接设备";
       case "DEVICEIDENTITYMISMATCH":
@@ -180,12 +174,17 @@ function validHost(host: string): boolean {
 export function normalizeDeviceConnectionConfig(value: unknown): DeviceConnectionConfig {
   const config = asRecord(value);
   const usbSerial = typeof config.usbSerial === "string" ? config.usbSerial.trim() : "";
+  const rawTransport = config.transport;
+  const transport: DeviceTransport | undefined =
+    rawTransport === "network"
+      ? "network"
+      : rawTransport === "bulk" || rawTransport === "uvc" || rawTransport === "uvc-vendor-bulk"
+        ? "bulk"
+        : undefined;
   return {
     deviceHost: typeof config.deviceHost === "string" ? config.deviceHost.trim() : "",
     devicePort: validPort(config.devicePort) ? config.devicePort : DEFAULT_DEVICE_PORT,
-    ...(config.transport === "network" || isUsbTransport(config.transport)
-      ? { transport: config.transport }
-      : {}),
+    ...(transport != undefined ? { transport } : {}),
     ...(typeof config.usbVendorId === "number" ? { usbVendorId: config.usbVendorId } : {}),
     ...(typeof config.usbProductId === "number" ? { usbProductId: config.usbProductId } : {}),
     ...(usbSerial.length > 0 ? { usbSerial } : {}),
@@ -203,13 +202,9 @@ export function prefillDeviceConnectionConfig(
     const unconfigured = config.transport == undefined && config.deviceHost.length === 0;
     const usbSerial = connection.usbSerial?.trim();
     const { usbVendorId, usbProductId } = connection;
-    const sameLiteDevice =
-      isUsbTransport(config.transport) &&
-      (config.usbVendorId ?? DEFAULT_4V_LITE_USB_VID) === usbVendorId &&
-      (config.usbProductId ?? DEFAULT_4V_LITE_USB_PID) === usbProductId;
     // An empty string in the current form is a manual edit. An absent value can be prefilled.
     if (
-      (!unconfigured && !sameLiteDevice && config.transport !== connection.transport) ||
+      (!unconfigured && config.transport !== connection.transport) ||
       config.usbSerial != undefined ||
       !usbSerial ||
       usbSerial.length > 128 ||
@@ -288,13 +283,7 @@ export function formatDeviceConnectionMessage(
       if (status.host) {
         return `正在连接 ${status.host}:${status.port}`;
       }
-      if (status.transport === "bulk") {
-        return "正在连接 USB Full Bulk 设备";
-      }
-      if (status.transport === "uvc-vendor-bulk") {
-        return "正在连接 USB UVC + Bulk 设备";
-      }
-      return "正在连接 UVC 设备";
+      return "正在连接 4V Lite USB 设备";
     case "connected":
       return status.errorCode == undefined || status.errorCode.length === 0
         ? "设备已连接，状态和数据流正常"
@@ -317,6 +306,12 @@ export function buildDeviceConnectionCommand(
   requestId: string,
   action: DeviceConnectionAction = "connect",
 ): DeviceConnectionCommand {
+  if (action === "disconnect") {
+    return {
+      action: "disconnect",
+      request_id: requestId,
+    };
+  }
   return {
     action,
     request_id: requestId,
@@ -324,11 +319,10 @@ export function buildDeviceConnectionCommand(
     port: isUsbTransport(config.transport) ? 0 : config.devicePort,
     ...(isUsbTransport(config.transport)
       ? {
-          transport: config.transport,
+          transport: "bulk" as const,
           usb_vendor_id: config.usbVendorId ?? DEFAULT_4V_LITE_USB_VID,
           usb_product_id: config.usbProductId ?? DEFAULT_4V_LITE_USB_PID,
           usb_serial: config.usbSerial?.trim() ?? "",
-          ...(config.transport === "uvc" ? { uvc_product: "4v-lite" } : {}),
         }
       : config.transport === "network"
         ? { transport: "network" as const }

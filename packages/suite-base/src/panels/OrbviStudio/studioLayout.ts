@@ -1,5 +1,7 @@
+// SPDX-FileCopyrightText: Copyright (C) 2023-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)<lichtblick@bmwgroup.com>
+// SPDX-License-Identifier: MPL-2.0
+
 import type { ImageLayoutPreferences, ImageView } from "./OrbviStudioPanel";
-import type { DeviceTransport } from "./deviceConnection";
 import type { DeviceStatusModel } from "./deviceStatus";
 
 export const STUDIO_VIEWS: readonly { value: ImageView; label: string }[] = [
@@ -20,7 +22,6 @@ export const STUDIO_VIEWS: readonly { value: ImageView; label: string }[] = [
 export type StudioTile = {
   view: ImageView;
   preferences: ImageLayoutPreferences;
-  uvcCameraIndex?: number;
 };
 export type FourVlLayout = {
   columns: number[];
@@ -28,21 +29,19 @@ export type FourVlLayout = {
   rows: number[][];
   tiles: StudioTile[];
 };
-export type DeviceLayoutPreset = "4vl" | "non4vl" | "lite" | "uvc";
+export type DeviceLayoutPreset = "4vl" | "non4vl" | "lite";
 export type StudioLayoutState = {
   layoutInitialized: boolean;
   viewerMode: "single" | DeviceLayoutPreset;
   fourVlLayout: FourVlLayout;
   nonFourVlLayout: FourVlLayout;
   fourVLiteLayout: FourVlLayout;
-  uvcLayout: FourVlLayout;
 };
 
 export const DEVICE_LAYOUT_KEYS = {
   "4vl": "fourVlLayout",
   non4vl: "nonFourVlLayout",
   lite: "fourVLiteLayout",
-  uvc: "uvcLayout",
 } as const satisfies Record<DeviceLayoutPreset, keyof StudioLayoutState>;
 
 function record(value: unknown): Record<string, unknown> {
@@ -60,15 +59,10 @@ export function isFourVlDevice(
   );
 }
 
-// The UVC diagnostic layout comes from the connection mode. Other presets use SDK identity.
 export function deviceLayoutPreset(
   status?: Pick<DeviceStatusModel, "product" | "deviceModel"> &
     Partial<Pick<DeviceStatusModel, "hardwareProfile">>,
-  transport?: DeviceTransport,
 ): DeviceLayoutPreset | undefined {
-  if (transport === "uvc") {
-    return "uvc";
-  }
   if (
     [status?.deviceModel, status?.hardwareProfile, status?.product].some(
       (identity) =>
@@ -82,11 +76,7 @@ export function deviceLayoutPreset(
   }
   const known = [status?.product, status?.deviceModel].some((value) => {
     const identity = value?.trim() ?? "";
-    return (
-      identity !== "" &&
-      !/^(unknown|未上报|未确认|n\/a|orbvi)$/i.test(identity) &&
-      !/^uvc/i.test(identity)
-    );
+    return identity !== "" && !/^(unknown|未上报|未确认|n\/a|orbvi)$/i.test(identity);
   });
   return known ? "non4vl" : undefined;
 }
@@ -145,21 +135,6 @@ export function defaultNonFourVlLayout(): FourVlLayout {
   };
 }
 
-function defaultUvcLayout(): FourVlLayout {
-  return {
-    columns: [50, 50],
-    rows: [
-      [50, 50],
-      [50, 50],
-    ],
-    // Layout storage is column-first, so cameras 0 and 1 appear on the top row.
-    tiles: [0, 2, 1, 3].map((uvcCameraIndex) => ({
-      ...defaultTile("raw"),
-      uvcCameraIndex,
-    })),
-  };
-}
-
 function defaultFourVLiteLayout(): FourVlLayout {
   return {
     columns: [19, 34, 19, 28],
@@ -184,8 +159,6 @@ export function defaultDeviceLayout(preset: DeviceLayoutPreset): FourVlLayout {
       return defaultNonFourVlLayout();
     case "lite":
       return defaultFourVLiteLayout();
-    case "uvc":
-      return defaultUvcLayout();
   }
 }
 
@@ -251,10 +224,6 @@ export function restoreDeviceLayout(value: unknown, preset: DeviceLayoutPreset):
       return validSizes(row, fallback.length, 15) ? [...row] : [...fallback];
     }),
     tiles: defaults.tiles.map((fallback, index) => {
-      // UVC tiles have fixed camera assignments. Only their sizes are customizable.
-      if (preset === "uvc") {
-        return fallback;
-      }
       const tile = record(tiles[index]);
       const preferences = record(tile.preferences);
       const imageLayout = (layout: unknown, fallbackLayout: ImageLayoutPreferences["rawLayout"]) =>
@@ -285,16 +254,14 @@ export function restoreStudioLayoutState(value: unknown): StudioLayoutState {
     layoutInitialized:
       typeof state.layoutInitialized === "boolean" ? state.layoutInitialized : legacySelection,
     viewerMode:
-      state.viewerMode === "4vl" ||
-      state.viewerMode === "non4vl" ||
-      state.viewerMode === "lite" ||
-      state.viewerMode === "uvc"
+      state.viewerMode === "4vl" || state.viewerMode === "non4vl" || state.viewerMode === "lite"
         ? state.viewerMode
-        : "single",
+        : state.viewerMode === "uvc"
+          ? "lite"
+          : "single",
     fourVlLayout: restoreFourVlLayout(state.fourVlLayout),
     nonFourVlLayout: restoreDeviceLayout(state.nonFourVlLayout, "non4vl"),
     fourVLiteLayout: restoreDeviceLayout(state.fourVLiteLayout, "lite"),
-    uvcLayout: restoreDeviceLayout(state.uvcLayout, "uvc"),
   };
 }
 

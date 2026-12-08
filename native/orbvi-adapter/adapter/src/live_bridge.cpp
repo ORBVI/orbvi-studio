@@ -314,7 +314,6 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
   auto* stream_client = client.get();
   OrbviSdkSourceOptions source_options;
   source_options.transport = options.device_endpoint.transport;
-  source_options.uvc_product = options.device_endpoint.uvc_product;
   source_options.usb_serial = options.device_endpoint.usb_serial;
   OrbviSdkSource source(std::move(client), source_options);
   BridgeRuntime runtime(source, *sink);
@@ -461,8 +460,6 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
               (recording->active() &&
                RecordingRequiresStream(
                    options.device_endpoint.transport, candidate.id));
-          if (options.device_endpoint.transport == DeviceTransport::Uvc &&
-              candidate.id != orbvi_sdk::StreamId::RawFisheye) requested = false;
           if (candidate.id == orbvi_sdk::StreamId::Disparity &&
               sink->stream_requested(
                   orbvi_studio::StreamDemand::Depth)) {
@@ -525,8 +522,6 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
         }
 
         stop_unrequested_stream_subscriptions();
-        const bool uvc_only =
-            options.device_endpoint.transport == DeviceTransport::Uvc;
 
         for (auto it = stream_subscriptions.begin(); it != stream_subscriptions.end();) {
           if (it->second.active()) {
@@ -541,11 +536,10 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
           it->second.stop();
           last_sdk_receive_dropped.erase(it->first);
           it = stream_subscriptions.erase(it);
-          if (uvc_only || recording_interrupted) {
+          if (recording_interrupted) {
             auto failure = StreamReconcileResult::FromSdk(
-                uvc_only ? "原始鱼眼" : "录制数据流",
-                uvc_only ? orbvi_sdk::SdkErrorCode::ImageTransportUnavailable
-                         : orbvi_sdk::SdkErrorCode::ConnectionFailed,
+                "录制数据流",
+                orbvi_sdk::SdkErrorCode::ConnectionFailed,
                 "", reason.empty() ? "SDK stream stopped" : reason);
             failure.reconnect_required = true;
             return failure;
@@ -573,8 +567,7 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
 
         const auto on_frame =
             [sink_pointer = sink.get(), stream_error_count, recording,
-             identity_mode = options.device_endpoint.transport == DeviceTransport::Uvc
-                 ? ImageIdentityMode::UvcDiagnostic : ImageIdentityMode::DeviceContract](
+             identity_mode = ImageIdentityMode::DeviceContract](
                 const orbvi_sdk::FrameDelivery& delivery) {
               // The SDK recorder accepts original RawFisheye/IMU deliveries only.
               // Other streams may still be subscribed for the live image page.
@@ -755,8 +748,6 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
               (recording->active() &&
                RecordingRequiresStream(
                    options.device_endpoint.transport, candidate.id));
-          if (options.device_endpoint.transport == DeviceTransport::Uvc &&
-              candidate.id != orbvi_sdk::StreamId::RawFisheye) requested = false;
           if (candidate.id == orbvi_sdk::StreamId::Disparity &&
               sink->stream_requested(
                   orbvi_studio::StreamDemand::Depth)) {
@@ -779,9 +770,7 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
                 subscribed.error,
                 std::string(orbvi_sdk::ToString(candidate.id)) +
                     ": " + subscribed.error);
-            // RAW is the only health signal for a UVC-only session.
-            if (uvc_only || failure.reconnect_required) {
-              failure.reconnect_required = true;
+            if (failure.reconnect_required) {
               return failure;
             }
             if (first_warning.warning.empty()) {
@@ -1182,6 +1171,14 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
         if (command.value.action == "disconnect") {
           source.Disconnect();
           lifecycle.RequestDisconnect(command.value.request_id);
+          if (!options.endpoint_config.empty()) {
+            std::string persistence_error;
+            if (!orbvi_studio::ClearDeviceEndpoint(
+                    options.endpoint_config, &persistence_error)) {
+              std::cerr << "Endpoint persistence warning: "
+                        << persistence_error << '\n';
+            }
+          }
           remember_health_device_state();
           last_poll_error.clear();
           last_stream_error.clear();
@@ -1194,8 +1191,7 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
         }
         options.device_endpoint = {command.value.host, command.value.port,
             command.value.transport, command.value.usb_vendor_id,
-            command.value.usb_product_id, command.value.usb_serial,
-            command.value.uvc_product};
+            command.value.usb_product_id, command.value.usb_serial};
         options.device_host = command.value.host;
         options.device_port = command.value.port;
         if (!options.endpoint_config.empty()) {
@@ -1338,12 +1334,8 @@ int LiveBridge::Run(const std::function<bool()>& stop_requested) {
           publish_recording_status(recording->StopInterrupted("automatic-stop"));
         }
         source.Disconnect();
-        const auto transport = options.device_endpoint.transport;
         lifecycle.RecordPollFailure(
-            transport == DeviceTransport::Uvc
-                ? DescribeControlPlaneError(stream_error.error_code,
-                                            stream_error.log_error, transport)
-                : "数据流启动结果不确定，正在重新连接设备",
+            "数据流启动结果不确定，正在重新连接设备",
             DeviceConnectionLifecycle::Clock::now(), stream_error.error_code);
         remember_health_device_state();
         publish_connection_status(lifecycle.Status(NowEpochNanoseconds()));

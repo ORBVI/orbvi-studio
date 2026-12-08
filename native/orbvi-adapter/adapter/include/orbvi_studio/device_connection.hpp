@@ -22,15 +22,11 @@ inline constexpr char kDeviceConnectionStatusSchema[] =
 
 enum class DeviceTransport {
   Network,
-  Uvc,
-  UvcVendorBulk,
   Bulk,
 };
 
 inline constexpr bool IsUsbTransport(DeviceTransport transport) {
-  return transport == DeviceTransport::Uvc ||
-         transport == DeviceTransport::UvcVendorBulk ||
-         transport == DeviceTransport::Bulk;
+  return transport == DeviceTransport::Bulk;
 }
 
 std::string_view ToString(DeviceTransport transport);
@@ -44,7 +40,6 @@ struct DeviceEndpoint {
   std::uint16_t usb_vendor_id = 0;
   std::uint16_t usb_product_id = 0;
   std::string usb_serial;
-  std::string uvc_product = "4v-lite";
 };
 
 struct DeviceConnectionCommand {
@@ -56,7 +51,6 @@ struct DeviceConnectionCommand {
   std::uint16_t usb_vendor_id = 0;
   std::uint16_t usb_product_id = 0;
   std::string usb_serial;
-  std::string uvc_product = "4v-lite";
 };
 
 struct DeviceConnectionCommandResult {
@@ -87,7 +81,6 @@ struct DeviceConnectionStatus {
   std::uint16_t usb_vendor_id = 0;
   std::uint16_t usb_product_id = 0;
   std::string usb_serial;
-  std::string uvc_product;
   std::string state;
   std::string message;
   std::string error_code;

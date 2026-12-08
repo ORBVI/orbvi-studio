@@ -211,26 +211,6 @@ int main() {
   orbvi_studio::OrbviSdkSourceOptions source_options;
   source_options.steady_now = [&steady_now]() { return steady_now; };
   {
-    auto uvc_log = std::make_shared<CallLog>();
-    orbvi_studio::OrbviSdkSourceOptions uvc_options;
-    uvc_options.transport = orbvi_studio::DeviceTransport::Uvc;
-    uvc_options.uvc_product = "4v-lite";
-    uvc_options.usb_serial = "SERIAL-001";
-    orbvi_studio::OrbviSdkSource uvc_source(
-        std::make_unique<FakeClient>(uvc_log), uvc_options);
-    const auto result = uvc_source.ReadStatus();
-    Expect(result.ok && result.snapshot.device_sn == "SERIAL-001" &&
-               result.snapshot.streams.size() == 1 &&
-               result.snapshot.streams.front().stream_id == "raw_fisheye",
-           "UVC source should expose raw stream without control plane");
-    Expect(result.snapshot.product.empty() &&
-               result.snapshot.device_model == "UVC-only (product identity unavailable)",
-           "UVC product selector must not become verified device identity");
-    Expect(uvc_log->connect_calls == 1 && uvc_log->device_info_calls == 0 &&
-               uvc_log->status_calls == 0 && uvc_log->time_status_calls == 0,
-           "UVC source must not access network control-plane APIs");
-  }
-  {
     auto bulk_log = std::make_shared<CallLog>();
     auto bulk_client = std::make_unique<FakeClient>(bulk_log);
     auto contract = orbvi_sdk::ResolveDeviceContract(

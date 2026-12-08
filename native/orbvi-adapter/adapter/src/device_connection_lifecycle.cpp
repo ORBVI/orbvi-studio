@@ -6,10 +6,8 @@
 namespace orbvi_studio {
 namespace {
 
-std::string UsbModeLabel(const DeviceEndpoint& endpoint) {
-  if (endpoint.transport == DeviceTransport::Bulk) return "USB Full Bulk";
-  if (endpoint.transport == DeviceTransport::UvcVendorBulk) return "USB UVC + Bulk";
-  return "UVC " + endpoint.uvc_product;
+std::string UsbModeLabel(const DeviceEndpoint&) {
+  return "USB Full Bulk";
 }
 
 std::string ConnectingMessage(const DeviceEndpoint& endpoint) {
@@ -165,7 +163,6 @@ DeviceConnectionStatus DeviceConnectionLifecycle::Status(
   status.usb_vendor_id = endpoint_.usb_vendor_id;
   status.usb_product_id = endpoint_.usb_product_id;
   status.usb_serial = endpoint_.usb_serial;
-  status.uvc_product = endpoint_.uvc_product;
   status.state = state_;
   status.message = message_;
   status.error_code = error_code_;

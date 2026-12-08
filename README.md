@@ -112,6 +112,21 @@ $ yarn run web:serve        # it will be avaiable in http://localhost:8080
 $ LIBGL_ALWAYS_SOFTWARE=1 yarn desktop:start
 ```
 
+## Connecting ORBVI devices
+
+In the ORBVI STUDIO panel, choose **4V · 网口** to connect by IP and control port, or
+**4V Lite · USB** to connect with the ORBVI SDK's Full Bulk interface. USB requires the
+matching device firmware and SDK with libusb enabled. Enter the device's USB serial number
+and use the VID and PID reported by the host.
+
+The panel migrates saved UVC selections to USB Full Bulk. If the device service still has
+a saved UVC endpoint, connect once from the panel to save the USB selector again. Clicking
+**断开** releases the device and clears the service's saved endpoint.
+
+The 4V Lite dashboard uses the model reported by the SDK. Rectified images, depth and
+panoramas depend on device capabilities and calibration. The SDK recorder captures the
+four raw camera streams and IMU on both transports.
+
 ## :hammer_and_wrench: Building Lichtblick
 
 Build the application for production using these commands:

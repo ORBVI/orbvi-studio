@@ -17,13 +17,12 @@ constexpr std::string_view kConnectionStatusSchema = R"({
   "required": ["request_id", "transport", "host", "port", "state", "message"],
   "properties": {
     "request_id": {"type": "string"},
-    "transport": {"type": "string", "enum": ["network", "uvc", "uvc-vendor-bulk", "bulk"]},
+    "transport": {"type": "string", "enum": ["network", "bulk"]},
     "host": {"type": "string"},
     "port": {"type": "integer", "minimum": 0, "maximum": 65535},
     "usb_vendor_id": {"type": "integer", "minimum": 0, "maximum": 65535},
     "usb_product_id": {"type": "integer", "minimum": 0, "maximum": 65535},
     "usb_serial": {"type": "string"},
-    "uvc_product": {"type": "string"},
     "state": {
       "type": "string",
       "enum": ["connecting", "connected", "retrying", "disconnecting", "disconnected", "error"]
@@ -251,10 +250,6 @@ std::string_view ToString(DeviceTransport transport) {
   switch (transport) {
     case DeviceTransport::Network:
       return "network";
-    case DeviceTransport::Uvc:
-      return "uvc";
-    case DeviceTransport::UvcVendorBulk:
-      return "uvc-vendor-bulk";
     case DeviceTransport::Bulk:
       return "bulk";
   }
@@ -275,14 +270,6 @@ bool ParseDeviceTransport(
     *transport = DeviceTransport::Bulk;
     return true;
   }
-  if (value == "uvc") {
-    *transport = DeviceTransport::Uvc;
-    return true;
-  }
-  if (value == "uvc-vendor-bulk") {
-    *transport = DeviceTransport::UvcVendorBulk;
-    return true;
-  }
   return false;
 }
 
@@ -300,6 +287,9 @@ DeviceConnectionCommandResult ParseDeviceConnectionCommand(
         (command.action != "connect" && command.action != "disconnect")) {
       return DeviceConnectionCommandResult::Failure("连接操作无效");
     }
+  }
+  if (command.action == "disconnect") {
+    return DeviceConnectionCommandResult::Success(std::move(command));
   }
 
   if (FindFieldValue(payload, "transport", &offset)) {
@@ -342,12 +332,6 @@ DeviceConnectionCommandResult ParseDeviceConnectionCommand(
       !ParseJsonString(payload, offset, &command.usb_serial) ||
       command.usb_serial.empty() || command.usb_serial.size() > 128) {
     return DeviceConnectionCommandResult::Failure("USB 序列号无效");
-  }
-  if (command.transport == DeviceTransport::Uvc &&
-      (!FindFieldValue(payload, "uvc_product", &offset) ||
-       !ParseJsonString(payload, offset, &command.uvc_product) ||
-       (command.uvc_product != "4v-lite" && command.uvc_product != "4p"))) {
-    return DeviceConnectionCommandResult::Failure("UVC 产品类型无效");
   }
   command.usb_vendor_id = static_cast<std::uint16_t>(vendor_id);
   command.usb_product_id = static_cast<std::uint16_t>(product_id);
@@ -429,10 +413,6 @@ EncodedMessage EncodeDeviceConnectionStatus(
     payload << ",\"usb_product_id\":" << status.usb_product_id;
     payload << ",\"usb_serial\":";
     WriteJsonString(payload, status.usb_serial);
-    if (status.transport == DeviceTransport::Uvc) {
-      payload << ",\"uvc_product\":";
-      WriteJsonString(payload, status.uvc_product);
-    }
   }
   payload << '}';
 

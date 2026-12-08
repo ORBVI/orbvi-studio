@@ -154,16 +154,22 @@ int main() {
   Expect(bulk_status.payload.find("\"transport\":\"bulk\"") != std::string::npos &&
              bulk_status.payload.find("BULK-001") != std::string::npos &&
              bulk_status.payload.find("uvc_product") == std::string::npos,
-         "Full Bulk status includes selector but no unverified UVC product");
-  const auto mixed = orbvi_studio::ParseDeviceConnectionCommand(
-      R"({"request_id":"mixed","transport":"uvc-vendor-bulk","host":"stale.local","port":18088,"usb_vendor_id":13906,"usb_product_id":4181,"usb_serial":"LITE-001"})");
-  Expect(mixed.ok && mixed.value.transport == orbvi_studio::DeviceTransport::UvcVendorBulk &&
-             mixed.value.host.empty() && mixed.value.port == 0 &&
-             mixed.value.usb_serial == "LITE-001",
-         "UVC + Bulk requires the exact USB selector and clears network settings");
-  status.transport = mixed.value.transport;
-  Expect(orbvi_studio::EncodeDeviceConnectionStatus(status).payload.find(
-             "\"transport\":\"uvc-vendor-bulk\"") != std::string::npos,
-         "UVC + Bulk connection status round-trips the selected mode");
+         "Full Bulk status includes selector");
+  for (const auto* retired : {
+      R"({"request_id":"retired-uvc","transport":"uvc","usb_vendor_id":13906,"usb_product_id":4181,"usb_serial":"LITE-001","uvc_product":"4v-lite"})",
+      R"({"request_id":"retired-mixed","transport":"uvc-vendor-bulk","usb_vendor_id":13906,"usb_product_id":4181,"usb_serial":"LITE-001"})"}) {
+    Expect(!orbvi_studio::ParseDeviceConnectionCommand(retired).ok,
+           "retired UVC transports must be rejected");
+  }
+  const auto minimal_disconnect = orbvi_studio::ParseDeviceConnectionCommand(
+      R"({"action":"disconnect","request_id":"disc-1"})");
+  Expect(minimal_disconnect.ok && minimal_disconnect.value.action == "disconnect" &&
+             minimal_disconnect.value.request_id == "disc-1",
+         "disconnect must not require network host/port or USB selector fields");
+  const auto empty_usb_disconnect = orbvi_studio::ParseDeviceConnectionCommand(
+      R"({"action":"disconnect","request_id":"disc-2","transport":"bulk","usb_vendor_id":13906,"usb_product_id":4181,"usb_serial":""})");
+  Expect(empty_usb_disconnect.ok && empty_usb_disconnect.value.action == "disconnect" &&
+             empty_usb_disconnect.value.request_id == "disc-2",
+         "disconnect from a panel with an empty USB serial must still succeed");
   return 0;
 }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (C) 2023-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)<lichtblick@bmwgroup.com>
+// SPDX-License-Identifier: MPL-2.0
+
 import { ReactElement } from "react";
 
 import type { ImageView } from "./OrbviStudioPanel";
@@ -93,13 +96,7 @@ export function ImageControls({
         <div className="recording-console__title">
           <strong>SDK 录包 {recording?.active === true ? "● REC" : ""}</strong>
           <span>
-            {transport === "uvc"
-              ? "4V Lite · 四路图像"
-              : transport === "bulk"
-                ? "4V Lite · USB Full Bulk · 四路图像 + IMU"
-                : transport === "uvc-vendor-bulk"
-                  ? "4V Lite · UVC + Bulk · 四路图像 + IMU"
-                  : "4V · 四路图像 + IMU"}
+            {transport === "bulk" ? "4V Lite · USB · 四路图像 + IMU" : "4V · 四路图像 + IMU"}
           </span>
         </div>
         <div className="recording-console__controls">
@@ -157,23 +154,19 @@ export function ImageControls({
             </option>
           ) : undefined}
           <option value="raw">四路原始图像</option>
-          {transport !== "uvc" ? (
-            <>
-              <option value="stereo">四方向左右目</option>
-              <option value="panorama">全景画面</option>
-              {transport === "network" ? <option value="bev">鸟瞰画面</option> : undefined}
-              <option value="depth">深度</option>
-              <option value="depthPanorama">环视深度</option>
-              <option value="lidarPointCloud">LiDAR 标准点云</option>
-              <option value="visualPointCloud">视觉点云</option>
-              {transport === "network" ? (
-                <option value="densePointCloud">稠密彩色点云</option>
-              ) : undefined}
-              <option value="imuAngularVelocity">IMU 角速度</option>
-              <option value="imuLinearAcceleration">IMU 线加速度</option>
-              <option value="vioPose">位置、姿态与 3D 位姿</option>
-            </>
+          <option value="stereo">四方向左右目</option>
+          <option value="panorama">全景画面</option>
+          {transport === "network" ? <option value="bev">鸟瞰画面</option> : undefined}
+          <option value="depth">深度</option>
+          <option value="depthPanorama">环视深度</option>
+          <option value="lidarPointCloud">LiDAR 标准点云</option>
+          <option value="visualPointCloud">视觉点云</option>
+          {transport === "network" ? (
+            <option value="densePointCloud">稠密彩色点云</option>
           ) : undefined}
+          <option value="imuAngularVelocity">IMU 角速度</option>
+          <option value="imuLinearAcceleration">IMU 线加速度</option>
+          <option value="vioPose">位置、姿态与 3D 位姿</option>
         </select>
       </label>
       {transport === "network" && onClearDenseCloud != undefined ? (

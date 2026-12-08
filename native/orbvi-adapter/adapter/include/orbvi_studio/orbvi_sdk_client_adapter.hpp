@@ -45,7 +45,6 @@ class OrbviSdkClientAdapter final : public OrbviClientPort {
 
  private:
   std::unique_ptr<orbvi_sdk::Client> client_;
-  bool uvc_only_ = false;
   std::optional<orbvi_sdk::DeviceContract> contract_;
 };
 
