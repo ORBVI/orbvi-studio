@@ -24,6 +24,5 @@ class RecordingSession {
   std::optional<orbvi_sdk::McapRecorder> recorder_;
   RecordingStatus status_;
   std::uint64_t rejected_calibration_frames_ = 0;
-  bool uvc_only_ = false;
 };
 }  // namespace orbvi_studio

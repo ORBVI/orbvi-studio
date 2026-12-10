@@ -40,22 +40,10 @@ int main() {
   Expect(loaded.host == "192.168.101.127", "the stored host should round-trip");
   Expect(loaded.port == 18088, "the stored port should round-trip");
 
-  orbvi_studio::DeviceEndpoint uvc{"", 0, orbvi_studio::DeviceTransport::Uvc,
-                                   0x3652, 0x1056, "SERIAL-001", "4v-lite"};
-  Expect(orbvi_studio::SaveDeviceEndpoint(path.string(), uvc, &error),
-         "UVC endpoint should persist");
-  const auto uvc_loaded = orbvi_studio::LoadDeviceEndpoint(path.string());
-  Expect(uvc_loaded.ok && uvc_loaded.endpoint.transport == orbvi_studio::DeviceTransport::Uvc &&
-             uvc_loaded.endpoint.usb_vendor_id == 0x3652 &&
-             uvc_loaded.endpoint.usb_product_id == 0x1056 &&
-             uvc_loaded.endpoint.usb_serial == "SERIAL-001",
-         "UVC endpoint must round-trip");
-
-  auto bulk = uvc;
-  bulk.transport = orbvi_studio::DeviceTransport::Bulk;
-  bulk.uvc_product = "not-a-product";
+  orbvi_studio::DeviceEndpoint bulk{"", 0, orbvi_studio::DeviceTransport::Bulk,
+                                    0x3652, 0x1055, "SERIAL-001"};
   Expect(orbvi_studio::SaveDeviceEndpoint(path.string(), bulk, &error),
-         "Full Bulk persistence must not need user-declared UVC product");
+         "Full Bulk endpoint should persist");
   const auto bulk_loaded = orbvi_studio::LoadDeviceEndpoint(path.string());
   Expect(bulk_loaded.ok && bulk_loaded.endpoint.transport == bulk.transport &&
              bulk_loaded.endpoint.host.empty() && bulk_loaded.endpoint.port == 0 &&
@@ -63,6 +51,14 @@ int main() {
              bulk_loaded.endpoint.usb_product_id == bulk.usb_product_id &&
              bulk_loaded.endpoint.usb_serial == bulk.usb_serial,
          "Full Bulk selector and transport must round-trip");
+
+  Expect(orbvi_studio::ClearDeviceEndpoint(path.string(), &error),
+         "clearing a persisted endpoint should succeed: " + error);
+  const auto cleared = orbvi_studio::LoadDeviceEndpoint(path.string());
+  Expect(cleared.ok && !cleared.found,
+         "cleared endpoint file must not be restored on restart");
+  Expect(orbvi_studio::ClearDeviceEndpoint(path.string(), &error),
+         "clearing an already absent endpoint file should remain idempotent");
 
   Expect(
       !orbvi_studio::SaveDeviceEndpoint(

@@ -72,9 +72,7 @@ std::string DescribeControlPlaneError(
       return "设备的 USB 接口与 Full Bulk 不匹配，请检查 4V Lite 是否已启用配套的 Full Bulk 固件配置";
     }
     if (code == "PROTOCOLTRANSPORTUNAVAILABLE" || code == "IMAGETRANSPORTUNAVAILABLE") {
-      return transport == DeviceTransport::Bulk
-          ? "设备固件或 USB 接口不支持 Full Bulk，请升级匹配固件；不会回退到 UVC 或网口"
-          : "UVC 图像接口不可用，请检查 USB 线缆、序列号和访问权限";
+      return "设备固件或 USB 接口不支持 Full Bulk，请升级匹配固件；不会回退到网口";
     }
     if (code == "USBSUPERSPEEDREQUIRED") return "请使用 USB 3.0 SuperSpeed 连接设备";
     if (code == "DEVICEIDENTITYMISMATCH") return "USB 设备身份不匹配，请检查 VID/PID 和序列号";

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (C) 2023-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)<lichtblick@bmwgroup.com>
+// SPDX-License-Identifier: MPL-2.0
+
 import { PointerEvent, ReactElement, useState } from "react";
 
 import { ImageSettingsButton } from "./ImageControls";
@@ -13,7 +16,6 @@ const DASHBOARD_LABELS: Record<DeviceLayoutPreset, string> = {
   "4vl": "4VL",
   non4vl: "非 4VL",
   lite: "4V Lite",
-  uvc: "UVC 诊断",
 };
 
 function SplitHandle({

@@ -41,9 +41,6 @@ std::string EndpointJson(const DeviceEndpoint& endpoint) {
          << ",\"usb_product_id\":" << endpoint.usb_product_id
          << ",\"usb_serial\":\"" << EscapeJson(endpoint.usb_serial)
          << "\"";
-    if (endpoint.transport == DeviceTransport::Uvc) {
-      json << ",\"uvc_product\":\"" << EscapeJson(endpoint.uvc_product) << "\"";
-    }
   } else {
     json << ",\"host\":\"" << EscapeJson(endpoint.host)
          << "\",\"port\":" << endpoint.port;
@@ -134,7 +131,7 @@ StoredDeviceEndpoint LoadDeviceEndpoint(const std::string& path) {
   result.port = parsed.value.port;
   result.endpoint = {parsed.value.host, parsed.value.port, parsed.value.transport,
                      parsed.value.usb_vendor_id, parsed.value.usb_product_id,
-                     parsed.value.usb_serial, parsed.value.uvc_product};
+                     parsed.value.usb_serial};
   return result;
 }
 
@@ -191,6 +188,21 @@ bool SaveDeviceEndpoint(
   }
   if (file_error) {
     SetError(error, "cannot replace endpoint file: " + file_error.message());
+    return false;
+  }
+  SetError(error, "");
+  return true;
+}
+
+bool ClearDeviceEndpoint(const std::string& path, std::string* error) {
+  if (path.empty()) {
+    SetError(error, "");
+    return true;
+  }
+  std::error_code file_error;
+  std::filesystem::remove(path, file_error);
+  if (file_error) {
+    SetError(error, "cannot remove endpoint file: " + file_error.message());
     return false;
   }
   SetError(error, "");

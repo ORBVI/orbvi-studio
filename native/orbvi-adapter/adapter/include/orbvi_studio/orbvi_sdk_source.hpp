@@ -85,7 +85,6 @@ class OrbviClientPort {
 
 struct OrbviSdkSourceOptions {
   DeviceTransport transport = DeviceTransport::Network;
-  std::string uvc_product = "4v-lite";
   std::string usb_serial;
   std::chrono::milliseconds time_status_refresh_interval{5000};
   std::chrono::milliseconds calibration_refresh_interval{30000};

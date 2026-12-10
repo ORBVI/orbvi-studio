@@ -50,18 +50,6 @@ SourceReadResult OrbviSdkSource::ReadStatus() {
     connected_ = true;
   }
 
-  if (options_.transport == DeviceTransport::Uvc) {
-    DeviceSnapshot snapshot;
-    snapshot.device_name = "ORBVI UVC";
-    snapshot.device_model = "UVC-only (product identity unavailable)";
-    snapshot.device_sn = options_.usb_serial;
-    snapshot.sdk_version = ORBVI_SDK_VERSION;
-    snapshot.state = "READY";
-    snapshot.timestamp_ns = NowEpochNanoseconds();
-    snapshot.streams.push_back({"raw_fisheye", "ready"});
-    return SourceReadResult::Success(std::move(snapshot));
-  }
-
   const auto steady_now = options_.steady_now();
   if (!device_info_.has_value()) {
     auto info = client_->GetDeviceInfo();
@@ -185,7 +173,6 @@ void OrbviSdkSource::Disconnect() {
 
 void OrbviSdkSource::SetEndpoint(const DeviceEndpoint& endpoint) {
   options_.transport = endpoint.transport;
-  options_.uvc_product = endpoint.uvc_product;
   options_.usb_serial = endpoint.usb_serial;
 }
 

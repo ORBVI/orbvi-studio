@@ -13,37 +13,20 @@ orbvi_sdk::ClientOptions MakeOrbviSdkClientOptions(OrbviSdkClientOptions options
   sdk_options.connect_timeout_ms = options.connect_timeout_ms;
   sdk_options.read_timeout_ms = options.read_timeout_ms;
   if (IsUsbTransport(options.endpoint.transport)) {
-    switch (options.endpoint.transport) {
-      case DeviceTransport::Uvc:
-        sdk_options.device_options.transport_profile = orbvi_sdk::TransportProfile::UvcOnly;
-        break;
-      case DeviceTransport::UvcVendorBulk:
-        sdk_options.device_options.transport_profile = orbvi_sdk::TransportProfile::UvcVendorBulk;
-        break;
-      case DeviceTransport::Bulk:
-        sdk_options.device_options.transport_profile = orbvi_sdk::TransportProfile::VendorBulkFull;
-        break;
-      case DeviceTransport::Network:
-        break;
-    }
+    sdk_options.device_options.transport_profile = orbvi_sdk::TransportProfile::VendorBulkFull;
     // USB selectors are authoritative; never retain a stale network endpoint.
     sdk_options.host.clear();
     sdk_options.control_port = 0;
     sdk_options.usb_selector.vendor_id = options.endpoint.usb_vendor_id;
     sdk_options.usb_selector.product_id = options.endpoint.usb_product_id;
     sdk_options.usb_selector.serial_number = options.endpoint.usb_serial;
-    if (options.endpoint.transport == DeviceTransport::Uvc) {
-      sdk_options.uvc_only_raw_layout = options.endpoint.uvc_product == "4p"
-          ? orbvi_sdk::kFourPRawAtlasLayout : orbvi_sdk::kRawAtlasLayout;
-    }
   }
   return sdk_options;
 }
 
 OrbviSdkClientAdapter::OrbviSdkClientAdapter(OrbviSdkClientOptions options)
     : client_(std::make_unique<orbvi_sdk::Client>(
-          MakeOrbviSdkClientOptions(options))),
-      uvc_only_(options.endpoint.transport == DeviceTransport::Uvc) {}
+          MakeOrbviSdkClientOptions(options))) {}
 
 OrbviSdkClientAdapter::~OrbviSdkClientAdapter() = default;
 
@@ -52,30 +35,6 @@ ClientCallResult<void> OrbviSdkClientAdapter::Connect() {
   const auto result = client_->connect();
   if (!result.ok()) {
     return ClientCallResult<void>::Failure(result.error());
-  }
-  if (uvc_only_) {
-    // The SDK opens the selected USB device on the first RAW subscription,
-    // not on connect(). Probe it briefly before reporting a live connection.
-    orbvi_sdk::SubscribeOptions probe_options;
-    probe_options.decode_policy.mode = orbvi_sdk::DecodeMode::RawOnly;
-    auto probe = client_->subscribe(
-        orbvi_sdk::StreamId::RawFisheye, probe_options,
-        [](const orbvi_sdk::FrameDelivery&) {});
-    if (!probe.ok()) {
-      client_->disconnect();
-      return ClientCallResult<void>::Failure(probe.error());
-    }
-    auto& handle = probe.value();
-    const bool active = handle.active();
-    const auto report = handle.report();
-    handle.stop();
-    if (!active || report.failed) {
-      client_->disconnect();
-      return ClientCallResult<void>::Failure(
-          report.error.empty() ? "UVC RAW probe stopped" : report.error,
-          orbvi_sdk::SdkErrorCode::ImageTransportUnavailable);
-    }
-    return ClientCallResult<void>::Success();
   }
 
   auto contract = client_->getContract();

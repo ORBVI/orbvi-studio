@@ -25,5 +25,6 @@ bool SaveDeviceEndpoint(
     std::string* error);
 bool SaveDeviceEndpoint(
     const std::string& path, const DeviceEndpoint& endpoint, std::string* error);
+bool ClearDeviceEndpoint(const std::string& path, std::string* error);
 
 }  // namespace orbvi_studio

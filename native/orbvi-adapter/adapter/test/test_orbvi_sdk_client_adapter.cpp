@@ -28,26 +28,10 @@ int main() {
   Expect(network.host == options.host && network.control_port == options.control_port &&
          network.connect_timeout_ms == 1234 && network.read_timeout_ms == 2345,
          "endpoint and deadlines must survive option mapping");
-  options.endpoint.transport = DeviceTransport::Uvc;
+  options.endpoint.transport = DeviceTransport::Bulk;
   options.endpoint.usb_vendor_id = 0x1234;
   options.endpoint.usb_product_id = 0x5678;
   options.endpoint.usb_serial = "TEST-USB";
-  options.endpoint.uvc_product = "4v-lite";
-  auto uvc = MakeOrbviSdkClientOptions(options);
-  Expect(uvc.device_options.transport_profile == orbvi_sdk::TransportProfile::UvcOnly,
-         "UVC-only must never fall back to a network control session");
-  Expect(uvc.usb_selector.vendor_id == 0x1234 && uvc.usb_selector.product_id == 0x5678 &&
-         uvc.usb_selector.serial_number == "TEST-USB", "exact USB selector retained");
-  Expect(uvc.uvc_only_raw_layout == orbvi_sdk::kRawAtlasLayout, "Lite atlas selection");
-  options.endpoint.transport = DeviceTransport::UvcVendorBulk;
-  const auto mixed = MakeOrbviSdkClientOptions(options);
-  Expect(mixed.device_options.transport_profile == orbvi_sdk::TransportProfile::UvcVendorBulk &&
-             mixed.host.empty() && mixed.control_port == 0 &&
-             mixed.usb_selector.vendor_id == 0x1234 && mixed.usb_selector.product_id == 0x5678 &&
-             mixed.usb_selector.serial_number == "TEST-USB",
-         "UVC + Bulk uses the SDK hybrid profile and the selected USB device");
-  options.endpoint.transport = DeviceTransport::Bulk;
-  options.endpoint.uvc_product = "unknown";
   auto bulk = MakeOrbviSdkClientOptions(options);
   Expect(bulk.device_options.transport_profile == orbvi_sdk::TransportProfile::VendorBulkFull &&
              bulk.compatibility_mode == orbvi_sdk::CompatibilityMode::Current &&
@@ -79,17 +63,12 @@ int main() {
                bulk.device_options.transport_profile).ok(),
            "unsupported firmware/product must be rejected, never downgraded");
   }
-  options.endpoint.transport = DeviceTransport::Uvc;
-  options.endpoint.uvc_product = "4p";
-  Expect(MakeOrbviSdkClientOptions(options).uvc_only_raw_layout == orbvi_sdk::kFourPRawAtlasLayout,
-         "4P ports must not reuse a directional atlas contract");
 
-  options.endpoint.uvc_product = "4v-lite";
-  options.endpoint.usb_serial = "studio-test-missing-uvc-device";
-  OrbviSdkClientAdapter missing_uvc(options);
-  const auto missing = missing_uvc.Connect();
+  options.endpoint.usb_serial = "studio-test-missing-bulk-device";
+  OrbviSdkClientAdapter missing_bulk(options);
+  const auto missing = missing_bulk.Connect();
   Expect(!missing.ok && missing.error_code != orbvi_sdk::SdkErrorCode::Ok,
-         "UVC connect must report an SDK error when no selected camera can open");
-  Expect(!missing_uvc.GetContract().has_value(),
-         "UVC diagnostics must not claim a product contract");
+         "Bulk connect must report an SDK error when no selected device can open");
+  Expect(!missing_bulk.GetContract().has_value(),
+         "failed Bulk connect must not claim a product contract");
 }

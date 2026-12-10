@@ -115,32 +115,23 @@ orbvi_sdk::FrameDelivery UvcAtlas(const std::string& product) {
 }
 
 void CheckCompleteRecording(const std::filesystem::path& path,
-                            orbvi_studio::DeviceTransport transport,
-                            const std::string& uvc_product = "4v-lite") {
+                            orbvi_studio::DeviceTransport transport) {
   orbvi_studio::RecordingSession session;
   orbvi_studio::DeviceEndpoint endpoint;
   endpoint.transport = transport;
-  endpoint.uvc_product = uvc_product;
   const auto started = session.Start({"start", "test", path.string()}, endpoint);
   Check(started.state == "recording", "recorder starts");
-  if (transport == orbvi_studio::DeviceTransport::Uvc) {
-    const auto atlas = UvcAtlas(uvc_product);
-    session.Record(atlas);
-    Check(atlas.frame.metadata.count("calibration_version") == 0 &&
-              atlas.frame.metadata.count("calibration_status") == 0 &&
-              atlas.frame.metadata.count("sdk_device_model") == 0,
-          "recording must not mutate calibration or product identity of SDK input");
-  } else if (transport == orbvi_studio::DeviceTransport::Bulk) {
+  if (transport == orbvi_studio::DeviceTransport::Bulk) {
     for (const auto* camera : {"1", "0", "3", "2"}) session.Record(Image(camera, "orbvi-4v-lite"));
   } else {
     for (const auto* camera : {"3", "2", "4", "5"}) session.Record(Image(camera, "orbvi-4v"));
   }
-  if (transport != orbvi_studio::DeviceTransport::Uvc) session.Record(Imu());
+  session.Record(Imu());
   const auto stopped = session.Stop("stop");
   if (stopped.state != "completed") std::cerr << stopped.message << '\n';
   Check(stopped.state == "completed" && stopped.complete, "complete SDK recording");
   Check(stopped.image_messages == 4, "four recorded images");
-  Check(stopped.imu_messages == (transport != orbvi_studio::DeviceTransport::Uvc ? 1U : 0U), "IMU mode");
+  Check(stopped.imu_messages == 1U, "IMU mode");
   Check(std::filesystem::exists(path), "bag at requested local path");
   auto reader = orbvi_sdk::McapReader::Open(path.string());
   Check(reader.ok(), "bag openable by SDK");
@@ -156,31 +147,11 @@ void CheckCompleteRecording(const std::filesystem::path& path,
   Check(info.complete, "bag complete per SDK reader");
   const auto session_metadata = info.metadata.find("orbvi.session");
   Check(session_metadata != info.metadata.end(), "bag session metadata");
-  Check(session_metadata->second.at("recording_mode") ==
-            (transport == orbvi_studio::DeviceTransport::Uvc
-                ? "images_only" : "images_and_imu"), "bag recording mode");
-  if (transport == orbvi_studio::DeviceTransport::Uvc) {
-    Check(session_metadata->second.at("studio_product_identity_source") ==
-              "user_selected_unverified", "UVC identity must remain unverified in bag");
-    Check(session_metadata->second.at("studio_selected_product") == uvc_product,
-          "bag preserves the explicit user-selected UVC product");
-  } else {
-    Check(session_metadata->second.count("studio_product_identity_source") == 0,
-          "network recording must not claim user-selected UVC provenance");
-  }
+  Check(session_metadata->second.at("recording_mode") == "images_and_imu",
+        "bag recording mode");
+  Check(session_metadata->second.count("studio_product_identity_source") == 0,
+        "recording must not claim unverified product provenance");
   Check(images == 4 && imus == stopped.imu_messages, "bag contents");
-  if (transport == orbvi_studio::DeviceTransport::Uvc) {
-    Check(reader.value().rewind().ok(), "rewind UVC bag");
-    auto sdk_frame = reader.value().nextSdkFrame();
-    Check(sdk_frame.ok() && sdk_frame.value().has_value(), "SDK frame restored from UVC bag");
-    const auto& metadata = sdk_frame.value()->metadata;
-    Check(metadata.at("calibration_version").empty() &&
-              metadata.at("calibration_hash").empty() &&
-              metadata.at("calibration_status") == "not_applied",
-          "recorded raw image must explicitly carry no applied calibration");
-    Check(metadata.count("sdk_device_model") == 0,
-          "UVC recorded SDK frame must not contain invented device identity");
-  }
 }
 
 void CheckInvalidCalibrationIsNotRepaired(const std::filesystem::path& path,
@@ -191,22 +162,18 @@ void CheckInvalidCalibrationIsNotRepaired(const std::filesystem::path& path,
   Check(session.Start({"start", "invalid-calibration", path.string()}, endpoint).state ==
             "recording", "open invalid calibration test recording");
   auto atlas = UvcAtlas("4v-lite");
-  if (transport == orbvi_studio::DeviceTransport::Uvc) {
-    // Partial metadata must not be treated as identity-free uncalibrated input.
-    atlas.frame.metadata["calibration_version"] = "sdk-provided-reference";
-    atlas.frame.metadata["calibration_status"] = "READY";
-  }
+  atlas.frame.metadata["sdk_device_model"] = "orbvi-4v-lite";
   session.Record(atlas);
+  const auto status = session.Status();
+  Check(status.received_frames == 1 && status.invalid_frames == 1,
+        "malformed Raw Atlas calibration is counted as an invalid frame");
+  Check(status.error_code ==
+            orbvi_sdk::ToString(orbvi_sdk::SdkErrorCode::MetadataMismatch),
+        "malformed Raw Atlas calibration reports a metadata mismatch");
   const auto stopped = session.Stop("stop-invalid-calibration");
   Check(stopped.state == "error" && !stopped.complete,
         "malformed calibration metadata must be rejected without repair");
   Check(!std::filesystem::exists(path), "invalid input must not publish a final bag");
-  if (transport == orbvi_studio::DeviceTransport::Uvc) {
-    Check(atlas.frame.metadata.at("calibration_version") == "sdk-provided-reference" &&
-              atlas.frame.metadata.at("calibration_status") == "READY" &&
-              atlas.frame.metadata.count("calibration_hash") == 0,
-          "existing SDK calibration fields must remain untouched");
-  }
 }
 
 int main() {
@@ -224,41 +191,30 @@ int main() {
   const auto root = std::filesystem::temp_directory_path() / ("orbvi-recording-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::filesystem::create_directories(root);
   RecordingSession session;
-  DeviceEndpoint uvc_endpoint;
-  uvc_endpoint.transport = DeviceTransport::Uvc;
-  uvc_endpoint.uvc_product = "4v-lite";
-  auto invalid = session.Start({"start", "r1", "relative.mcap"}, uvc_endpoint);
+  DeviceEndpoint bulk_endpoint;
+  bulk_endpoint.transport = DeviceTransport::Bulk;
+  auto invalid = session.Start({"start", "r1", "relative.mcap"}, bulk_endpoint);
   Check(invalid.state == "error" && invalid.error_code == "INVALID_PATH", "session rejects relative path");
-  auto started = session.Start({"start", "r2", (root / "capture.mcap").string()}, uvc_endpoint);
+  auto started = session.Start({"start", "r2", (root / "capture.mcap").string()}, bulk_endpoint);
   Check(started.state == "recording", "SDK recorder opens local path");
   Check(session.active(), "recording session active");
   const auto stop = session.Stop("r3");
   Check(stop.state == "error" && !stop.complete, "empty recording must not report a completed bag");
   Check(!std::filesystem::exists(root / "capture.mcap"), "failed recording must not publish final bag");
-  CheckCompleteRecording(root / "uvc.mcap", DeviceTransport::Uvc);
-  CheckCompleteRecording(root / "ports.mcap", DeviceTransport::Uvc, "4p");
   CheckCompleteRecording(root / "network.mcap", DeviceTransport::Network);
   CheckCompleteRecording(root / "bulk.mcap", DeviceTransport::Bulk);
-  for (auto transport : {DeviceTransport::Network, DeviceTransport::Bulk, DeviceTransport::Uvc}) {
+  for (auto transport : {DeviceTransport::Network, DeviceTransport::Bulk}) {
     Check(RecordingRequiresStream(transport, orbvi_sdk::StreamId::RawFisheye),
           "recording retains raw images without GUI demand");
-    Check(RecordingRequiresStream(transport, orbvi_sdk::StreamId::Imu) ==
-              (transport != DeviceTransport::Uvc), "Full Bulk recording retains IMU, UVC does not");
+    Check(RecordingRequiresStream(transport, orbvi_sdk::StreamId::Imu),
+          "network and Full Bulk recordings retain IMU");
     Check(!RecordingRequiresStream(transport, orbvi_sdk::StreamId::VioPose),
           "do not silently extend recording scope");
   }
-  uvc_endpoint.uvc_product = "unknown";
-  const auto unknown_product = session.Start(
-      {"start", "invalid-product", (root / "unknown.mcap").string()}, uvc_endpoint);
-  Check(unknown_product.error_code == "INVALID_PRODUCT" && !session.active(),
-        "unknown UVC products must fail without guessing a recorder product");
-  Check(!std::filesystem::exists(root / "unknown.mcap.partial"),
-        "invalid product must not open a partial bag");
-  CheckInvalidCalibrationIsNotRepaired(root / "invalid-uvc.mcap", DeviceTransport::Uvc);
+  CheckInvalidCalibrationIsNotRepaired(root / "invalid-bulk.mcap", DeviceTransport::Bulk);
   CheckInvalidCalibrationIsNotRepaired(root / "invalid-network.mcap", DeviceTransport::Network);
-  uvc_endpoint.uvc_product = "4v-lite";
   auto interrupted_start = session.Start(
-      {"start", "interrupted", (root / "interrupted.mcap").string()}, uvc_endpoint);
+      {"start", "interrupted", (root / "interrupted.mcap").string()}, bulk_endpoint);
   Check(interrupted_start.state == "recording", "interrupted recording starts");
   const auto interrupted = session.StopInterrupted("recovery");
   Check(interrupted.state == "error" && interrupted.error_code == "STREAM_RECOVERY_INTERRUPTED" &&
