@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Standalone 4VL calibration service orchestrating hscalib without MES DB/NAS."""
+"""Standalone 4VL calibration service: Studio's calibration workflow on the hscalib-engine algorithms."""
 
 from __future__ import annotations
 
@@ -14,15 +14,15 @@ import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from hscalib_core import guidance
-from hscalib_core.b_positions import target as b_target
-from hscalib_core.installation import archive_directory, archive_status, launch_install, list_archives, prepare as prepare_install
-from hscalib_core.jobs import create_job, freeze_a, tool_snapshot
-from hscalib_core.preview import ROLES, image_path as preview_image_path, snapshot as preview_snapshot
-from hscalib_core.store import Store, job_id, now, read_json, sha256, write_json
-from hscalib_core.worker import worker_locked
-from hscalib_core.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
-from hscalib_core.vins_quality import evaluate as evaluate_vins
+from calibration_workflow import guidance
+from calibration_workflow.b_positions import target as b_target
+from calibration_workflow.installation import archive_directory, archive_status, launch_install, list_archives, prepare as prepare_install
+from calibration_workflow.jobs import create_job, freeze_a, tool_snapshot
+from calibration_workflow.preview import ROLES, image_path as preview_image_path, snapshot as preview_snapshot
+from calibration_workflow.store import Store, job_id, now, read_json, sha256, write_json
+from calibration_workflow.worker import worker_locked
+from calibration_workflow.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
+from calibration_workflow.vins_quality import evaluate as evaluate_vins
 
 from . import BUNDLE_ROOT, ENGINE_ROOT
 from .solver_runtime import (
@@ -46,7 +46,8 @@ BUNDLED_FAST_BIN_DIR = BUNDLE_ROOT / "stage" / "bin"
 STUDIO_A_SAMPLING = {"sample_rate_hz": 2, "sample_max_groups": 600, "sample_max_bytes": 1024 * 1024 * 1024}
 DEFAULT_PROFILE_PATH = BUNDLE_ROOT / "config" / "4vl-calibration-profile.json"
 DEFAULT_B_CONFIG_PATH = BUNDLE_ROOT / "config" / "4vl-b-extraction.json"
-DEFAULT_IMU_YAML_PATH = ENGINE_ROOT / "config" / "vins" / "icm42688.yaml"
+# Kalibr parameters of each 4VL direction (camera topics, board, ICM-42688 IMU noise, padding).
+DEFAULT_VINS_SOLVE_PATH = BUNDLE_ROOT / "config" / "vins-solve-4vl.json"
 
 ALL_TOOL_KINDS = (
     "capture_a",
@@ -179,10 +180,8 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path, *, win
     if isinstance(vins, dict):
         if vins.get("library"):
             vins["library"] = _resolve_relative_path(vins["library"], base)
-        if vins.get("imu_yaml"):
-            vins["imu_yaml"] = _resolve_relative_path(vins["imu_yaml"], base)
-        elif DEFAULT_IMU_YAML_PATH.is_file():
-            vins["imu_yaml"] = str(DEFAULT_IMU_YAML_PATH.resolve())
+        vins["solve_parameters"] = str(Path(_resolve_relative_path(vins["solve_parameters"], base)).resolve()
+                                       if vins.get("solve_parameters") else DEFAULT_VINS_SOLVE_PATH.resolve())
         if isinstance(vins.get("runtime_libraries"), list):
             vins["runtime_libraries"] = [
                 _resolve_relative_path(item, base) for item in vins["runtime_libraries"]
@@ -232,7 +231,7 @@ class StudioCalibrationService:
         env["PYTHONPATH"] = os.pathsep.join((str(ENGINE_ROOT), str(BUNDLE_ROOT)))
         with (self.data_root / "worker.log").open("ab") as log:
             self._worker_process = subprocess.Popen(
-                [sys.executable, "-m", "hscalib_core", "worker", "--data", str(self.store.root)],
+                [sys.executable, "-m", "calibration_workflow", "worker", "--data", str(self.store.root)],
                 cwd=str(BUNDLE_ROOT),
                 env=env,
                 stdout=log,
@@ -391,6 +390,16 @@ class StudioCalibrationService:
                     proc.kill()
                 except OSError:
                     pass
+
+    def _vins_solve_parameters(self) -> dict:
+        """Studio's Kalibr parameter set for every 4VL direction (tools.vins.solve_parameters or the default)."""
+        import json
+
+        path = Path((self._tools.get("vins") or {}).get("solve_parameters") or DEFAULT_VINS_SOLVE_PATH)
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"无法读取 VINS 求解参数 {path}：{error}") from error
 
     def _require_native_solver(self, kind: str) -> None:
         """Refuse a FAST / Kalibr job up front when its native tool cannot run."""
@@ -871,6 +880,7 @@ class StudioCalibrationService:
                 "model": "4VL",
                 "sn": data.get("sn", ""),
                 "export_job_ids": data.get("export_job_ids", []),
+                "solve_parameters": data.get("solve_parameters") or self._vins_solve_parameters(),
             }
             self._require_native_solver("solve_vins")
             job = create_job(self.store, self._tools, payload, defer_preparation=True)

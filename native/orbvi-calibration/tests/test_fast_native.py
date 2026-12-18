@@ -22,7 +22,7 @@ for entry in (ROOT, SCRIPTS, ENGINE_SCRIPTS):
 import studio_calibration  # noqa: E402,F401  puts the engine submodule on sys.path
 import fast_native  # noqa: E402
 import stage_fast_native  # noqa: E402
-from hscalib_core.adapters import collect  # noqa: E402
+from calibration_workflow.adapters import collect  # noqa: E402
 from studio_calibration import service as service_module, solver_runtime  # noqa: E402
 from studio_calibration.solver_runtime import (  # noqa: E402
     SolverRuntimeManager,
@@ -514,7 +514,7 @@ class FastNativeRuntimeTest(unittest.TestCase):
         self.assertEqual(solve[2:4], ["--rig-calib", str(self.bin_dir / "rig_calib")])
         self.assertTrue(svc.runtime_check(force=True)["solvers"]["fast"]["ready"])
         # Explicit absolute paths let the job snapshot freeze each binary's SHA-256.
-        from hscalib_core.jobs import tool_snapshot
+        from calibration_workflow.jobs import tool_snapshot
         frozen = tool_snapshot(svc._tools, "solve_b")["command_file_sha256"]
         self.assertIn(str(self.bin_dir / "rig_calib"), frozen)
         self.assertIn(str(self.bin_dir / "fast_visualize"), frozen)
@@ -569,7 +569,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
 
     def command(self, mode: str, *, python: str = sys.executable, script: Path | None = None,
                 prefix: Path | None = None) -> list[str]:
-        script = script or solver_runtime.KALIBR_NATIVE_SCRIPT_PATH
+        script = script or solver_runtime.KALIBR_JOB_SCRIPT_PATH
         return [python, str(script), "--kalibr-prefix", str(prefix or self.prefix), "--mode", mode]
 
     def tools(self, **kwargs) -> dict:
@@ -579,9 +579,10 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
     def check(self, tools: dict, host_os: str = "darwin", host_arch: str = "arm64") -> dict:
         return SolverRuntimeManager(self.root / "data", host_os=host_os, host_arch=host_arch).check(tools)["solvers"]["kalibr"]
 
-    def test_engine_ships_kalibr_native_and_default_imu(self) -> None:
+    def test_kalibr_job_runner_engine_entry_and_default_parameters_ship(self) -> None:
+        self.assertTrue(solver_runtime.KALIBR_JOB_SCRIPT_PATH.is_file())
         self.assertTrue(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH.is_file())
-        self.assertTrue(service_module.DEFAULT_IMU_YAML_PATH.is_file())
+        self.assertTrue(service_module.DEFAULT_VINS_SOLVE_PATH.is_file())
 
     def test_configured_kalibr_is_ready(self) -> None:
         kalibr = self.check(self.tools())
@@ -603,18 +604,20 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
         self.assertIn("--kalibr-prefix", kalibr["error"])
 
     def test_each_requirement_is_checked(self) -> None:
-        copy = self.root / "kalibr_native.py"
-        shutil.copy(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH, copy)
+        copy = self.root / "kalibr_job.py"
+        shutil.copy(solver_runtime.KALIBR_JOB_SCRIPT_PATH, copy)
         x64_python = self.root / "python-x64"
         x64_python.write_bytes(b"\x7fELF" + b"\0" * 14 + (0x3E).to_bytes(2, "little"))
         x64_python.chmod(0o755)
         cases = {
             "Kalibr 安装目录不存在": self.command("export", prefix=self.root / "missing"),
-            "应使用标定引擎自带的": self.command("export", script=copy),
+            "应使用 Studio 自带的": self.command("export", script=copy),
             "找不到 Kalibr 环境的 Python 解释器": self.command("export", python=str(self.root / "no-python")),
             "--mode 应为 export": self.command("solve"),
-            "缺少 --kalibr-prefix": [sys.executable, str(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH), "--mode", "export"],
-            "不是 Kalibr 原生入口": [sys.executable, "-m", "something"],
+            "缺少 --kalibr-prefix": [sys.executable, str(solver_runtime.KALIBR_JOB_SCRIPT_PATH), "--mode", "export"],
+            "不是 Kalibr 作业入口": [sys.executable, "-m", "something"],
+            # The engine's own entry is not a job runner.
+            "不是 Kalibr 作业入口 scripts/kalibr_job.py": self.command("export", script=solver_runtime.KALIBR_NATIVE_SCRIPT_PATH),
         }
         for expected, command in cases.items():
             with self.subTest(expected=expected):
@@ -632,7 +635,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
     def test_service_resolves_relative_kalibr_paths_and_gates_jobs(self) -> None:
         tools_file = self.root / "tools.json"
         tools_file.write_text(json.dumps({"tools": {
-            kind: {"command": [sys.executable, "engine/scripts/kalibr_native.py", "--kalibr-prefix",
+            kind: {"command": [sys.executable, "scripts/kalibr_job.py", "--kalibr-prefix",
                                "kalibr/lib/site-packages", "--mode", mode], "revision": "kalibr-rosfree-test"}
             for kind, mode in (("export_vins", "export"), ("solve_vins", "solve"))}}), encoding="utf-8")
         config = self.root / "config.json"
@@ -640,7 +643,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
         with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
             svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="darwin", host_arch="arm64")
         command = svc._tools["tools"]["export_vins"]["command"]
-        self.assertEqual(command[1], str(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH.resolve()))
+        self.assertEqual(command[1], str(solver_runtime.KALIBR_JOB_SCRIPT_PATH.resolve()))
         self.assertEqual(command[3], str(self.prefix.resolve()))
         self.assertTrue(svc.runtime_check(force=True)["solvers"]["kalibr"]["ready"])
         self.assertTrue(svc.status()["tools"]["solve_vins"]["available"])

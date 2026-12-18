@@ -12,7 +12,7 @@ jobs:
   calibration:
     name: calibration (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows: hscalib_core.worker / store import fcntl and use os.killpg, so the service cannot
+    # Windows: calibration_workflow.worker / store import fcntl and use os.killpg, so the service cannot
     # start there yet. Reported, not blocking, until hscalib-engine supports Windows.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
@@ -27,12 +27,17 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install pytest
-      - name: Engine pin is published on hscalib-engine main
+      - name: Engine pin is published on hscalib-engine (main for develop/main pushes)
         working-directory: native/orbvi-calibration/engine
         shell: bash
         run: |
-          git fetch --quiet origin main
-          git merge-base --is-ancestor HEAD origin/main
+          # A pull request may pin an open engine pull request's branch; develop and main must pin engine main.
+          git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            test -n "$(git branch -r --contains HEAD)"
+          else
+            git merge-base --is-ancestor HEAD origin/main
+          fi
       - name: Studio calibration and shared engine tests
         working-directory: native/orbvi-calibration
         run: python -m pytest -q tests engine/tests

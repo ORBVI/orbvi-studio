@@ -85,11 +85,12 @@ function makeElectronBuilderConfig(params) {
             from: calibrationDir,
             to: "orbvi-calibration",
             filter: [
-              // Calibration engine: git submodule ORBVI/hscalib-engine (git submodule update --init).
+              // Calibration algorithms: git submodule ORBVI/hscalib-engine (git submodule update --init).
               "engine/hscalib_core/**/*.py",
               "engine/scripts/**/*.py", // fast_native.py, kalibr_native.py (Kalibr itself is not bundled)
-              "engine/config/**/*", // vins/icm42688.yaml, the default IMU noise model
               "engine/LICENSE",
+              // Studio's calibration workflow (jobs, devices, rules) and service.
+              "calibration_workflow/**/*.py",
               "studio_calibration/**/*.py",
               "scripts/**/*.py",
               "config/**/*",

@@ -1,9 +1,15 @@
 # ORBVI Studio 4VL Calibration Service
 
-Standalone local calibration backend for ORBVI Studio. The calibration job engine (`hscalib_core`) comes from
-the [ORBVI/hscalib-engine](https://github.com/ORBVI/hscalib-engine) git submodule in `engine/`, the same
-engine the factory calibration stations run; `studio_calibration/` is Studio's own service layer on top of it
-(no PostgreSQL, NAS, or station login).
+Standalone local calibration backend for ORBVI Studio (no PostgreSQL, NAS, or station login):
+
+- `calibration_workflow/`: the calibration workflow: jobs with frozen inputs, queue and worker, device
+  steps through the SDK bridge, sample selection and guidance, quality rules, VINS job steps and result
+  conversion, device packages and product profiles. [docs/device-interface.md](docs/device-interface.md)
+  describes what it needs from the device side (the live-view adapter).
+- `studio_calibration/`: the local HTTP service and solver readiness checks on top of it.
+- `engine/`: the calibration algorithms (TSCM, FAST-Calib2, Kalibr) and their interfaces
+  (`hscalib_core`), from the [ORBVI/hscalib-engine](https://github.com/ORBVI/hscalib-engine) git
+  submodule. The engine has no products, stations or pass/fail rules; Studio decides those.
 
 ## Engine submodule
 
@@ -14,10 +20,11 @@ git submodule update --init native/orbvi-calibration/engine   # or clone with --
 - Do not edit files under `engine/`: change ORBVI/hscalib-engine through a pull request, then move the
   submodule pin here (`git -C native/orbvi-calibration/engine checkout <commit>` and commit the `engine` change).
   `tests/test_engine_submodule.py` rejects vendored copies and local edits; CI also checks that the pinned
-  commit is on hscalib-engine `main`.
-- `import studio_calibration` puts `engine/` on `sys.path` and on `PYTHONPATH` for worker and job subprocesses.
+  commit is published on hscalib-engine (on `main` for pushes to `develop` and `main`).
+- `import calibration_workflow` (and so `import studio_calibration`) puts this directory and `engine/` on
+  `sys.path` and on `PYTHONPATH` for worker and job subprocesses.
 - Studio passes its own capture settings per job (`allow_stream_gaps`, station A 2 Hz / 600 groups / 1 GiB
-  sampling); the engine defaults are the factory ones.
+  sampling); the workflow's defaults are the stricter factory ones.
 
 ## Features
 
@@ -55,7 +62,7 @@ are submitted. Station A (TSCM) is unaffected. Native tools and the worker run w
 | Windows x64 / arm64 | bundled (x64 build; Arm runs it emulated) | not supported yet |
 
 On platforms without a native build the solver is reported with `"supported": false` and the UI
-says the step is not available on this platform. The Windows service cannot start yet: the engine's
+says the step is not available on this platform. The Windows service cannot start yet: the workflow's
 job worker uses `fcntl` and process groups (`os.killpg`), which Windows lacks.
 
 ## Native FAST (Station B)
@@ -145,34 +152,40 @@ installation refuses them.
 
 Tests: `cd native/orbvi-calibration && python3 -m pytest tests engine/tests` (native FAST and Kalibr
 readiness are in `tests/test_fast_native.py`, packaging and service safety in
-`tests/test_native_packaging.py`; `engine/tests` is the shared engine suite).
+`tests/test_native_packaging.py`, the workflow in `tests/workflow/`; `engine/tests` is the engine's
+own suite).
 
 ## Native Kalibr (VINS)
 
-`export_vins` and `solve_vins` run `engine/scripts/kalibr_native.py` with the Python interpreter of
-the Kalibr build environment; `--kalibr-prefix` names the `site-packages` directory of the Kalibr
-install (see the engine README, "VINS runtime"):
+`export_vins` and `solve_vins` run Studio's job runner `scripts/kalibr_job.py` with the Python
+interpreter of the Kalibr build environment; `--kalibr-prefix` names the `site-packages` directory of
+the Kalibr install (see the engine README, "Kalibr solve"). The runner writes the bag with the
+engine's `hscalib_core.vins_bag` and solves each bag with `hscalib_core.vins_solve`, running Kalibr
+through `engine/scripts/kalibr_native.py --run`:
 
 ```json
-"export_vins": {"command": ["<env>/bin/python", "engine/scripts/kalibr_native.py",
+"export_vins": {"command": ["<env>/bin/python", "scripts/kalibr_job.py",
                             "--kalibr-prefix", "<install>/lib/python3.X/site-packages", "--mode", "export"]},
-"solve_vins":  {"command": ["<env>/bin/python", "engine/scripts/kalibr_native.py",
+"solve_vins":  {"command": ["<env>/bin/python", "scripts/kalibr_job.py",
                             "--kalibr-prefix", "<install>/lib/python3.X/site-packages", "--mode", "solve"]}
 ```
 
 The service checks that the interpreter exists and matches the host architecture, that the script
-is the engine's own `kalibr_native.py`, that the `--kalibr-prefix` directory exists, that `--mode`
+is Studio's own `scripts/kalibr_job.py`, that the `--kalibr-prefix` directory exists, that `--mode`
 matches the step, that Kalibr's CLI scripts are present (`engine/algorithms/kalibr/...`, or the
 directory named by `KALIBR_SCRIPTS`), and that the interpreter can import Kalibr from the prefix.
 Relative `--kalibr-prefix` paths resolve like `--bin-dir`. VINS is not supported on Windows.
 The installer does not bundle a Kalibr build yet, so VINS solving reports not ready until one is
-configured. The default IMU noise model is `engine/config/vins/icm42688.yaml`.
+configured. The Kalibr parameters of each 4VL direction (camera topics and models, board, ICM-42688 IMU
+noise at 200 Hz, whole bag, time-offset padding 0.08 s, 30 iterations) are `config/vins-solve-4vl.json`
+(`tools.vins.solve_parameters` overrides the file; a `solve_vins` request may pass `solve_parameters`).
+Every solve records the set it used in `kalibr-results.json` and `vins-report.json`.
 
 Verified on macOS arm64 with FAST-Calib2 `rosfree` binaries built against Homebrew PCL 1.15, Ceres
 and `opencv@4`. Staging relocated 188 dylibs, and the stage is about 290 MB.
 
 The end-to-end run used synthetic SDK-format exports, not a real device capture. Each of the 3
-stops went through `fast_native.py` extract and solve and was accepted by hscalib `collect`.
+stops went through `fast_native.py` extract and solve and was accepted by the workflow's `collect`.
 `T_cam0_lidar` is within 0.16° / 1.0 mm of ground truth. `rig_calib` exits 6 there, because 3 stops
 are below the 12-scene gate. The Windows, Linux and Intel macOS builds in `fast-native.yml` have not
 been run yet.

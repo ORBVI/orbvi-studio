@@ -34,7 +34,7 @@
     "export_vins": {
       "command": [
         "/opt/orbvi-calibration/kalibr/env/bin/python",
-        "engine/scripts/kalibr_native.py",
+        "scripts/kalibr_job.py",
         "--kalibr-prefix",
         "/opt/orbvi-calibration/kalibr/install/lib/python3.10/site-packages",
         "--mode",
@@ -45,7 +45,7 @@
     "solve_vins": {
       "command": [
         "/opt/orbvi-calibration/kalibr/env/bin/python",
-        "engine/scripts/kalibr_native.py",
+        "scripts/kalibr_job.py",
         "--kalibr-prefix",
         "/opt/orbvi-calibration/kalibr/install/lib/python3.10/site-packages",
         "--mode",
@@ -61,7 +61,7 @@
   },
   "vins": {
     "library": "/opt/orbvi-calibration/lib/libhscalib_vins.so",
-    "imu_yaml": "engine/config/vins/icm42688.yaml",
+    "solve_parameters": "config/vins-solve-4vl.json",
     "revision": "hscalib-vins-v1"
   }
 }

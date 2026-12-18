@@ -1,21 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """Standalone local 4VL calibration service for ORBVI Studio.
 
-The calibration engine is ``hscalib_core`` from the ``engine`` git submodule
-(ORBVI/hscalib-engine); Studio must not carry a modified copy of it.
+The workflow (jobs, queue, devices, rules) is ``calibration_workflow`` next to this package; the
+algorithms are ``hscalib_core`` from the ``engine`` git submodule (ORBVI/hscalib-engine), which
+Studio must not modify. Importing ``calibration_workflow`` puts both on ``sys.path`` and on
+``PYTHONPATH`` for the worker and job subprocesses.
 """
 
-import os
-import sys
-from pathlib import Path
+from calibration_workflow import ENGINE_ROOT, STUDIO_ROOT as BUNDLE_ROOT
 
-BUNDLE_ROOT = Path(__file__).resolve().parent.parent
-ENGINE_ROOT = BUNDLE_ROOT / "engine"
-
-if not (ENGINE_ROOT / "hscalib_core" / "__init__.py").is_file():
-    raise ImportError(f"hscalib-engine submodule missing at {ENGINE_ROOT}: run `git submodule update --init`")
-if str(ENGINE_ROOT) not in sys.path:
-    sys.path.insert(0, str(ENGINE_ROOT))
-# Worker, job and device-control subprocesses (python -m hscalib_core.*) inherit the pinned engine.
-if str(ENGINE_ROOT) not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
-    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ENGINE_ROOT), os.environ.get("PYTHONPATH")]))
+__all__ = ["BUNDLE_ROOT", "ENGINE_ROOT"]

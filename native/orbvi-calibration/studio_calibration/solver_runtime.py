@@ -4,8 +4,9 @@
 Both solvers run only as native host tools from the engine submodule:
 - FAST-Calib2 (``extract_b`` / ``solve_b``): ``engine/scripts/fast_native.py`` plus the
   ``fast_calib`` / ``rig_calib`` / ``fast_visualize`` executables.
-- Kalibr (``export_vins`` / ``solve_vins``): ``engine/scripts/kalibr_native.py`` run by the Python of
-  the Kalibr build environment, with ``--kalibr-prefix`` naming the Kalibr install's ``site-packages``.
+- Kalibr (``export_vins`` / ``solve_vins``): Studio's job runner ``scripts/kalibr_job.py`` run by the
+  Python of the Kalibr build environment, with ``--kalibr-prefix`` naming the Kalibr install's
+  ``site-packages``; it calls the engine's ``engine/scripts/kalibr_native.py --run`` for each Kalibr CLI.
 
 There is no fallback: a missing, unconfigured, wrong-format or wrong-architecture tool, or one that
 cannot start (for example a missing shared library), makes its solver not ready, with a Chinese
@@ -26,7 +27,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from . import ENGINE_ROOT
+from . import BUNDLE_ROOT, ENGINE_ROOT
 from .native_binary import FORMAT_LABELS, HOST_FORMATS, arch_runnable as _arch_runnable, binary_architectures, binary_format
 from .native_binary import loader_failure as _loader_failure
 
@@ -47,8 +48,10 @@ FAST_HINT = (
     "（用 --fast-calib / --rig-calib / --visualize 指定工具路径）"
 )
 
-KALIBR_NATIVE_SCRIPT = "kalibr_native.py"
-KALIBR_NATIVE_SCRIPT_PATH = ENGINE_ROOT / "scripts" / KALIBR_NATIVE_SCRIPT
+KALIBR_JOB_SCRIPT = "kalibr_job.py"
+KALIBR_JOB_SCRIPT_PATH = BUNDLE_ROOT / "scripts" / KALIBR_JOB_SCRIPT
+# The engine's Kalibr entry: the job runner calls it, and the readiness probe imports it.
+KALIBR_NATIVE_SCRIPT_PATH = ENGINE_ROOT / "scripts" / "kalibr_native.py"
 KALIBR_CLI_DIR = ENGINE_ROOT / "algorithms" / "kalibr" / "aslam_offline_calibration" / "kalibr" / "python"
 KALIBR_CLIS = ("kalibr_calibrate_cameras", "kalibr_calibrate_imu_camera")
 # Release installers carry FAST builds for these targets (win-arm64 runs the x64 build under
@@ -61,9 +64,9 @@ KALIBR_PROBE_TIMEOUT_S = 90
 # Matplotlib / Qt without a display, as in the former runtime image.
 HEADLESS_ENV = {"MPLBACKEND": "Agg", "QT_QPA_PLATFORM": "offscreen"}
 KALIBR_HINT = (
-    "安装包暂未内置 Kalibr：请按 engine/README.md「VINS runtime」构建 Kalibr，"
+    "安装包暂未内置 Kalibr：请按 engine/README.md「Building the native tools」「Kalibr solve」构建 Kalibr，"
     "并在工具配置文件中把 tools.export_vins / tools.solve_vins 设为 "
-    "[<Kalibr 环境 python>, engine/scripts/kalibr_native.py, --kalibr-prefix, <Kalibr 安装的 site-packages 目录>, "
+    "[<Kalibr 环境 python>, scripts/kalibr_job.py, --kalibr-prefix, <Kalibr 安装的 site-packages 目录>, "
     "--mode, export|solve]"
 )
 
@@ -108,7 +111,7 @@ def is_fast_native_command(command: list[str] | None) -> bool:
 
 
 def is_kalibr_native_command(command: list[str] | None) -> bool:
-    return isinstance(command, list) and bool(command) and _script_token(command, KALIBR_NATIVE_SCRIPT) is not None
+    return isinstance(command, list) and bool(command) and _script_token(command, KALIBR_JOB_SCRIPT) is not None
 
 
 def fast_native_tool(bin_dir: Path, name: str, host_os: str) -> Path | None:
@@ -284,14 +287,16 @@ def fast_command_state(
 def kalibr_command_state(
     command: list[str] | None, host_os: str, host_arch: str, kind: str = "export_vins / tools.solve_vins"
 ) -> tuple[bool, str | None]:
-    """(ready, issue) for a VINS Kalibr command: engine kalibr_native.py, Kalibr Python and install prefix."""
+    """(ready, issue) for a VINS Kalibr command: scripts/kalibr_job.py, Kalibr Python and install prefix."""
     if not isinstance(command, list) or not command:
         return False, f"尚未配置 Kalibr 原生求解（tools.{kind}）。{KALIBR_HINT}"
-    script = _script_token(command, KALIBR_NATIVE_SCRIPT)
+    script = _script_token(command, KALIBR_JOB_SCRIPT)
     if script is None:
-        return False, f"tools.{kind} 不是 Kalibr 原生入口 engine/scripts/kalibr_native.py。{KALIBR_HINT}"
-    if not KALIBR_NATIVE_SCRIPT_PATH.is_file() or Path(script).resolve() != KALIBR_NATIVE_SCRIPT_PATH.resolve():
-        return False, f"tools.{kind} 应使用标定引擎自带的 {KALIBR_NATIVE_SCRIPT_PATH}，当前为 {script}"
+        return False, f"tools.{kind} 不是 Kalibr 作业入口 scripts/kalibr_job.py。{KALIBR_HINT}"
+    if not KALIBR_JOB_SCRIPT_PATH.is_file() or Path(script).resolve() != KALIBR_JOB_SCRIPT_PATH.resolve():
+        return False, f"tools.{kind} 应使用 Studio 自带的 {KALIBR_JOB_SCRIPT_PATH}，当前为 {script}"
+    if not KALIBR_NATIVE_SCRIPT_PATH.is_file():
+        return False, f"标定引擎缺少 {KALIBR_NATIVE_SCRIPT_PATH}：请运行 git submodule update --init"
     python = _executable(command)
     if python is None:
         return False, f"找不到 Kalibr 环境的 Python 解释器：{command[0]}（tools.{kind} 的第一个参数）"

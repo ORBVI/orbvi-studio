@@ -23,12 +23,13 @@ if str(ROOT) not in sys.path:
 
 import studio_calibration  # noqa: E402,F401  puts the engine submodule on sys.path
 
-from hscalib_core.store import write_json
-from hscalib_core.progress import PhaseProgress
-from hscalib_core.vins_bag import BagIndex, IMU
-from hscalib_core.vins_quality import RULES, evaluate
+from calibration_workflow.store import write_json
+from calibration_workflow.progress import PhaseProgress
+from hscalib_core.vins_bag import BagIndex
+from calibration_workflow.vins_export import TOPICS
+from calibration_workflow.vins_quality import RULES, evaluate
 from hscalib_core.vins_solve import commands
-from hscalib_core.vins_task import run_container as run_vins_step  # engine name for the native VINS step
+from calibration_workflow.vins_task import run_container as run_vins_step  # engine name for the native VINS step
 from studio_calibration.server import CalibrationHandler, CalibrationServer
 from studio_calibration.service import StudioCalibrationService
 from studio_calibration.vins_board_install import VINS_FILES, default_ssh_call, write_vins_to_board
@@ -122,16 +123,16 @@ class StudioCalibrationTest(unittest.TestCase):
                       parameters=dict(pair_id=0, timing=dict(clock='sensor', correction='none'))))
         store.finish(capture, 'succeeded', dict(capture_complete=True, artifacts=artifacts,
                      report=dict(image_timestamp_domain='realtime')))
-        with patch('hscalib_core.vins.tool_snapshot', return_value={}), \
+        with patch('calibration_workflow.vins.tool_snapshot', return_value={}), \
              patch.object(self.service.runtime, 'tool_state', return_value=(True, None)):
             job = self.service.start_export_vins(dict(sn='test', capture_job_id=capture))
         self.assertEqual(job['parameters']['timing'], dict(clock='realtime', correction='none'))
         self.assertEqual(store.get(capture)['request']['parameters']['timing']['clock'], 'sensor')
 
     def test_bag_readback_accepts_stereo_ties_but_rejects_bad_stamps(self) -> None:
-        left, right = '/stereo/left', '/stereo/right'
+        left, right, IMU = TOPICS['left'], TOPICS['right'], TOPICS['imu']
         def index(entries):
-            result = BagIndex()
+            result = BagIndex(TOPICS.values())
             for topic, stamp in entries:
                 result.add(topic, stamp)
             return result
@@ -145,8 +146,9 @@ class StudioCalibrationTest(unittest.TestCase):
             written.add(right, 2)
 
     def test_vins_time_padding_only_changes_imu_optimization(self) -> None:
+        params = json.loads((Path(__file__).resolve().parent.parent / 'config/vins-solve-4vl.json').read_text())
         for pair in range(4):
-            steps = dict(commands(['kalibr'], self.root / f'{pair}.bag', self.root / 'imu.yaml', 30))
+            steps = dict(commands(['kalibr'], self.root / f'{pair}.bag', params))
             self.assertNotIn('--timeoffset-padding', steps['camera'])
             imu = steps['imucam']
             self.assertAlmostEqual(float(imu[imu.index('--timeoffset-padding') + 1]), 0.08)
@@ -159,7 +161,7 @@ class StudioCalibrationTest(unittest.TestCase):
         (self.root / 'output').mkdir()
         (self.root / 'output/0-imucam.log').write_text('Spline Coefficient Buffer Exceeded')
         request = {'tool': {'runner': {'command': ['kalibr']}}}
-        with patch('hscalib_core.vins_task.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'kalibr')):
+        with patch('calibration_workflow.vins_task.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'kalibr')):
             with self.assertRaisesRegex(RuntimeError, '前—右.*0.bag.*时间偏移.*0-imucam.log'):
                 run_vins_step(request, self.root, progress, 'solve')
 
@@ -482,10 +484,10 @@ class StudioCalibrationTest(unittest.TestCase):
         self.service.update_config({"tools_file": str(legacy)})
         solvers = self.service.runtime_check(force=True)["solvers"]
         self.assertIn("不是 FAST 原生适配器", solvers["fast"]["error"])
-        self.assertIn("不是 Kalibr 原生入口", solvers["kalibr"]["error"])
+        self.assertIn("不是 Kalibr 作业入口", solvers["kalibr"]["error"])
 
     def test_guidance_live_skew_matches_sampler_policy(self) -> None:
-        from hscalib_core.guidance import evaluate
+        from calibration_workflow.guidance import evaluate
 
         board = {"columns": 2, "rows": 2}
         corners = [[100.0, 100.0], [200.0, 100.0], [100.0, 200.0], [200.0, 200.0]]
@@ -511,7 +513,7 @@ class StudioCalibrationTest(unittest.TestCase):
         self.assertEqual(self.service._profile["a"]["max_skew_ns"], 15_000_000)
 
     def test_capture_b_accepts_livox_custom_msg_schema(self) -> None:
-        from hscalib_core.adapters import collect
+        from calibration_workflow.adapters import collect
 
         job_dir = self.root / "cap-b-custom-msg"
         output = job_dir / "output"

@@ -23,6 +23,11 @@ class EngineSubmoduleTests(unittest.TestCase):
         duplicated = {p.name for p in (ROOT / "scripts").glob("*.py")} & {p.name for p in (ENGINE / "scripts").glob("*.py")}
         self.assertFalse(duplicated, f"engine scripts copied into scripts/: {sorted(duplicated)}")
 
+    def test_workflow_and_engine_do_not_overlap(self) -> None:
+        workflow = {p.stem for p in (ROOT / "calibration_workflow").glob("*.py")} - {"__init__", "__main__"}
+        engine = {p.stem for p in (ENGINE / "hscalib_core").glob("*.py")} - {"__init__", "__main__"}
+        self.assertFalse(workflow & engine, f"modules in both calibration_workflow and the engine: {sorted(workflow & engine)}")
+
     def test_engine_is_imported_from_the_submodule(self) -> None:
         self.assertEqual(Path(studio_calibration.ENGINE_ROOT).resolve(), ENGINE.resolve())
         self.assertEqual(Path(hscalib_core.__file__).resolve().parent, (ENGINE / "hscalib_core").resolve())
