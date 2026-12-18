@@ -37,6 +37,10 @@ class StudioCalibrationTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        # Keep tests independent of a developer's locally staged native FAST tools.
+        bundled = patch("studio_calibration.service.BUNDLED_FAST_BIN_DIR", self.root / "no-staged-fast")
+        bundled.start()
+        self.addCleanup(bundled.stop)
         self.service = StudioCalibrationService(
             self.root / "data",
             self.root / "config.json",
@@ -521,7 +525,9 @@ class StudioCalibrationTest(unittest.TestCase):
             patch("studio_calibration.docker_runtime.subprocess.run", side_effect=fake_subprocess_run),
         ):
             before = mac_svc.runtime_check(force=True)
-            self.assertEqual(before["policy"], "local_docker")
+            # FAST prefers native everywhere; with no native tools staged it falls back to Docker.
+            self.assertEqual(before["policy"], "native_first")
+            self.assertEqual(before["solvers"]["fast"]["backend"], "docker")
             self.assertTrue(before["docker_needed"])
             self.assertFalse(before["solvers"]["fast"]["ready"])
 

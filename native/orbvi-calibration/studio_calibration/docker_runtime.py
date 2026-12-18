@@ -2,8 +2,9 @@
 """Automatic solver runtime preflight and offline Docker image import manager.
 
 Solver selection policy (automatic, non-selectable):
-- Ubuntu / Linux: prefer native host solver tools when available; fall back to local Docker.
-- macOS / Windows: always use local Docker.
+- FAST-Calib2 (station B): every OS prefers the ROS-free native tools (``scripts/fast_native.py``
+  plus ``fast_calib`` / ``rig_calib`` / ``fast_visualize``) and falls back to local Docker.
+- Kalibr (VINS): Ubuntu / Linux prefers native host tools; macOS / Windows use local Docker.
 Docker images are imported strictly from offline archives (`docker load`); online pulls are disabled.
 """
 
@@ -36,6 +37,12 @@ SOLVER_GROUPS: dict[str, tuple[str, ...]] = {
     "kalibr": ("export_vins", "solve_vins"),
 }
 IMAGE_PLACEHOLDER_PREFIX = "sha256:REPLACE_"
+# Solver groups that prefer native tools on every OS; the rest only on Linux.
+NATIVE_FIRST_ROLES = ("fast",)
+FAST_NATIVE_SCRIPT = "fast_native.py"
+FAST_NATIVE_TOOLS = ("fast_calib", "rig_calib", "fast_visualize")
+FAST_NATIVE_MANIFEST = "fast-native.json"
+FAST_NATIVE_TOOL_FLAGS = {"fast_calib": "--fast-calib", "rig_calib": "--rig-calib", "fast_visualize": "--visualize"}
 
 
 def normalize_arch(raw: str | None) -> str:
@@ -92,6 +99,131 @@ def _is_native_command_ready(command: list[str] | None) -> bool:
             if candidate.is_absolute() and not candidate.is_file():
                 return False
     return True
+
+
+def prefers_native(role: str, host_os: str) -> bool:
+    return role in NATIVE_FIRST_ROLES or host_os == "linux"
+
+
+def is_fast_native_command(command: list[str] | None) -> bool:
+    return isinstance(command, list) and any(Path(str(t)).name == FAST_NATIVE_SCRIPT for t in command)
+
+
+def _flag_value(command: list[str], flag: str) -> str | None:
+    for index, token in enumerate(command):
+        if token == flag and index + 1 < len(command):
+            return str(command[index + 1])
+    return None
+
+
+def _runnable_file(path: Path, host_os: str) -> bool:
+    return path.is_file() and (host_os == "windows" or os.name == "nt" or os.access(path, os.X_OK))
+
+
+def fast_native_tool(bin_dir: Path, name: str, host_os: str) -> Path | None:
+    suffixes = (".exe", ".cmd", ".bat", "") if host_os == "windows" else ("",)
+    for suffix in suffixes:
+        candidate = bin_dir / (name + suffix)
+        if _runnable_file(candidate, host_os):
+            return candidate
+    return None
+
+
+def fast_native_tools(command: list[str] | None, host_os: str) -> dict[str, Path | None] | None:
+    """Tools a ``fast_native.py`` command will run (None if missing); None for other commands.
+
+    Mirrors fast_native.py: explicit ``--fast-calib`` / ``--rig-calib`` / ``--visualize`` win over
+    ``--bin-dir`` lookup; ``--mode`` decides which tools are needed.
+    """
+    if not is_fast_native_command(command):
+        return None
+    mode = _flag_value(command, "--mode")
+    needed = {"extract": ("fast_calib", "fast_visualize"), "solve": ("rig_calib", "fast_visualize")}.get(
+        mode or "", FAST_NATIVE_TOOLS
+    )
+    bin_dir = _flag_value(command, "--bin-dir")
+    tools: dict[str, Path | None] = {}
+    for name in needed:
+        explicit = _flag_value(command, FAST_NATIVE_TOOL_FLAGS[name])
+        if explicit:
+            path = Path(explicit).expanduser()
+            tools[name] = path if _runnable_file(path, host_os) else None
+        elif bin_dir:
+            tools[name] = fast_native_tool(Path(bin_dir).expanduser(), name, host_os)
+        else:
+            tools[name] = None
+    return tools
+
+
+def fast_native_manifest(bin_dir: Path) -> dict[str, Any]:
+    """Staging manifest written by scripts/stage_fast_native.py (stage/fast-native.json)."""
+    path = bin_dir.parent / FAST_NATIVE_MANIFEST
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def binary_architectures(path: Path) -> set[str]:
+    """CPU architectures of a Mach-O / ELF / PE executable; empty for scripts or unknown formats."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4096)
+    except OSError:
+        return set()
+    macho = {0x01000007: "amd64", 0x0100000C: "arm64"}
+    if head[:4] == b"\xcf\xfa\xed\xfe" and len(head) >= 8:
+        return {macho.get(int.from_bytes(head[4:8], "little"), "unknown")}
+    if head[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") and len(head) >= 8:
+        entry = 32 if head[3] == 0xBF else 20
+        count = int.from_bytes(head[4:8], "big")
+        return {
+            macho.get(int.from_bytes(head[8 + i * entry : 12 + i * entry], "big"), "unknown")
+            for i in range(min(count, (len(head) - 8) // entry))
+        }
+    if head[:4] == b"\x7fELF" and len(head) >= 20:
+        return {{0x3E: "amd64", 0xB7: "arm64"}.get(int.from_bytes(head[18:20], "little"), "unknown")}
+    if head[:2] == b"MZ" and len(head) >= 0x40:
+        pe = int.from_bytes(head[0x3C:0x40], "little")
+        if head[pe : pe + 4] == b"PE\0\0":
+            return {{0x8664: "amd64", 0xAA64: "arm64"}.get(int.from_bytes(head[pe + 4 : pe + 6], "little"), "unknown")}
+    return set()
+
+
+def _arch_runnable(arches: set[str], host_os: str, host_arch: str) -> bool:
+    if not arches or host_arch in ("", "unknown") or host_arch in arches:
+        return True
+    # Rosetta 2 / Windows on Arm run x64 binaries.
+    return host_arch == "arm64" and "amd64" in arches and host_os in ("darwin", "windows")
+
+
+def native_command_state(command: list[str] | None, host_os: str, host_arch: str) -> tuple[bool, str | None]:
+    """(ready, issue). ``issue`` explains why a configured native FAST command cannot run.
+
+    Non-FAST commands keep the generic ``_is_native_command_ready`` check unchanged.
+    """
+    if not isinstance(command, list) or not command or _is_docker_command(command):
+        return False, None
+    tools = fast_native_tools(command, host_os)
+    if not _is_native_command_ready(command):
+        return False, ("本机 FAST 原生适配器不可用" if tools is not None else None)
+    if tools is None:
+        return True, None
+    bin_dir = _flag_value(command, "--bin-dir")
+    if bin_dir and not Path(bin_dir).expanduser().is_dir() and None in tools.values():
+        return False, f"本机 FAST 原生工具目录不存在：{bin_dir}"
+    missing = []
+    for name, tool in tools.items():
+        if tool is None:
+            missing.append(name)
+            continue
+        arches = binary_architectures(tool)
+        if not _arch_runnable(arches, host_os, host_arch):
+            return False, f"本机 FAST 原生工具 {name} 架构 ({'/'.join(sorted(arches))}) 与本机 ({host_arch}) 不兼容"
+    if missing:
+        return False, "本机 FAST 原生工具缺失：" + "、".join(missing)
+    return True, None
 
 
 def _is_supported_archive(path: Path) -> bool:
@@ -272,17 +404,22 @@ class SolverRuntimeManager:
         """Compute full automatic runtime status for FAST (Station B) and Kalibr (VINS)."""
         saved_images = saved_images if isinstance(saved_images, dict) else {}
         tool_entries = tools_config.get("tools") or {}
-        prefer_native = self.host_os == "linux"
 
-        # Determine automatic backend per solver group:
-        # Linux/Ubuntu prefers native when configured and present; macOS/Windows always use Docker.
+        # Determine automatic backend per solver group: native when configured and runnable
+        # (FAST on every OS, Kalibr on Linux only), otherwise local Docker.
         group_modes: dict[str, str] = {}
+        native_issues: dict[str, str | None] = {}
         for role, kinds in SOLVER_GROUPS.items():
-            native_ready = prefer_native and all(
-                _is_native_command_ready((tool_entries.get(kind) or {}).get("command"))
-                for kind in kinds
-            )
+            native_ready, issue = False, None
+            if prefers_native(role, self.host_os):
+                states = [
+                    native_command_state((tool_entries.get(kind) or {}).get("command"), self.host_os, self.host_arch)
+                    for kind in kinds
+                ]
+                native_ready = all(ready for ready, _ in states)
+                issue = None if native_ready else next((i for _, i in states if i), None)
             group_modes[role] = "native" if native_ready else "docker"
+            native_issues[role] = issue
 
         docker_needed = any(mode == "docker" for mode in group_modes.values())
         docker_info = self._inspect_docker_daemon() if docker_needed else {
@@ -307,6 +444,15 @@ class SolverRuntimeManager:
                     str((tool_entries.get(kind) or {}).get("revision") or "native")
                     for kind in kinds
                 ]
+                native_warning = None
+                staged = [
+                    tool.parent
+                    for kind in kinds
+                    for tool in (fast_native_tools((tool_entries.get(kind) or {}).get("command"), self.host_os) or {}).values()
+                    if tool is not None
+                ]
+                if any(fast_native_manifest(directory).get("stub") for directory in staged):
+                    native_warning = "当前 FAST 原生工具为桩程序（stub），结果不是真实标定，仅用于流程验证"
                 solvers[role] = {
                     "role": role,
                     "backend": "native",
@@ -314,8 +460,9 @@ class SolverRuntimeManager:
                     "revision": " / ".join(dict.fromkeys(revisions)),
                     "image": None,
                     "arch_mismatch": False,
-                    "warning": None,
+                    "warning": native_warning,
                     "error": None,
+                    "native_issue": None,
                 }
                 continue
 
@@ -355,6 +502,12 @@ class SolverRuntimeManager:
                         f"当前 Docker 可用内存为 {docker_info['memory_gb']} GB，"
                         f"Kalibr 求解建议分配 ≥ {int(MIN_RECOMMENDED_MEMORY_GB)} GB 内存"
                     )
+            native_issue = native_issues.get(role)
+            if native_issue:
+                if error is not None:
+                    error = f"{native_issue}；Docker 兜底也不可用：{error}"
+                else:
+                    warning = f"{native_issue}，已回退本机 Docker" + (f"；{warning}" if warning else "")
 
             solvers[role] = {
                 "role": role,
@@ -372,17 +525,22 @@ class SolverRuntimeManager:
                 "arch_mismatch": arch_mismatch,
                 "warning": warning,
                 "error": error,
+                "native_issue": native_issue,
             }
 
-        policy_label = (
-            "Ubuntu / Linux 自动优先使用本机原生求解，未部署时回退本机 Docker"
-            if prefer_native
-            else "macOS / Windows 自动使用本机 Docker（仅支持离线镜像包导入）"
-        )
+        if self.host_os == "linux":
+            policy = "linux_native_first"
+            policy_label = "Ubuntu / Linux 自动优先使用本机原生求解，未部署时回退本机 Docker"
+        else:
+            policy = "native_first"
+            policy_label = (
+                "FAST-Calib2（B 站）优先使用本机原生求解，未部署时回退本机 Docker；"
+                "Kalibr（VINS）使用本机 Docker（仅支持离线镜像包导入）"
+            )
         return {
             "host_os": self.host_os,
             "host_arch": self.host_arch,
-            "policy": "linux_native_first" if prefer_native else "local_docker",
+            "policy": policy,
             "policy_label": policy_label,
             "offline_import_only": True,
             "supported_archive_extensions": list(SUPPORTED_ARCHIVE_SUFFIXES),

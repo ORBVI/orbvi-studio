@@ -24,10 +24,22 @@ from hscalib.store import Store, job_id, now, read_json, sha256, write_json
 from hscalib.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
 from hscalib.vins_quality import evaluate as evaluate_vins
 
-from .docker_runtime import SOLVER_GROUPS, SolverRuntimeManager, _is_native_command_ready
+from .docker_runtime import (
+    SOLVER_GROUPS,
+    SolverRuntimeManager,
+    _is_docker_command,
+    _is_native_command_ready,
+    fast_native_manifest,
+    fast_native_tool,
+    native_command_state,
+    prefers_native,
+)
 from .vins_board_install import DEFAULT_BOARD_VINS_DIR, load_vins_board_receipt, write_vins_to_board
 
 BUNDLE_ROOT = Path(__file__).resolve().parent.parent
+FAST_NATIVE_SCRIPT_PATH = BUNDLE_ROOT / "scripts" / "fast_native.py"
+# Where scripts/stage_fast_native.py puts fast_calib / rig_calib / fast_visualize.
+BUNDLED_FAST_BIN_DIR = BUNDLE_ROOT / "stage" / "bin"
 DEFAULT_PROFILE_PATH = BUNDLE_ROOT / "config" / "4vl-calibration-profile.json"
 DEFAULT_B_CONFIG_PATH = BUNDLE_ROOT / "config" / "4vl-b-extraction.json"
 DEFAULT_IMU_YAML_PATH = BUNDLE_ROOT / "config" / "vins" / "icm42688.yaml"
@@ -90,6 +102,16 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
             if isinstance(entry, dict) and isinstance(entry.get("command"), list):
                 resolved_cmd = []
                 for index, token in enumerate(entry["command"]):
+                    if index > 1 and entry["command"][index - 1] == "--bin-dir" and isinstance(token, str):
+                        # fast_native.py tool directory: resolve like other relative paths.
+                        candidate = Path(token).expanduser()
+                        if not candidate.is_absolute():
+                            for root in (base, BUNDLE_ROOT):
+                                if (root / candidate).is_dir():
+                                    candidate = (root / candidate).resolve()
+                                    break
+                        resolved_cmd.append(str(candidate))
+                        continue
                     if index > 0 and isinstance(token, str) and (token.endswith(".py") or "/" in token) and not token.startswith("-"):
                         candidate = Path(token)
                         if not candidate.is_absolute() and (BUNDLE_ROOT / candidate).is_file():
@@ -196,6 +218,37 @@ class StudioCalibrationService:
             "docker_images": {},
         }
 
+    def _apply_bundled_fast_native(self, tools: dict) -> None:
+        """Use staged native FAST tools (stage/bin) unless tools.json already names a native command.
+
+        Explicit native commands win; Docker commands (and no command) are replaced, because
+        native is the preferred backend and Docker stays the fallback via imported images.
+        """
+        bin_dir = BUNDLED_FAST_BIN_DIR
+        if not bin_dir.is_dir() or not FAST_NATIVE_SCRIPT_PATH.is_file():
+            return
+        tool_entries = tools.setdefault("tools", {})
+        if not isinstance(tool_entries, dict):
+            return
+        revision = str(fast_native_manifest(bin_dir).get("revision") or "fast-native")
+        paths = {name: fast_native_tool(bin_dir, name, self.runtime.host_os) for name in ("fast_calib", "rig_calib", "fast_visualize")}
+        if None in paths.values():
+            return
+        # Explicit absolute tool paths: the job's tool snapshot freezes their SHA-256 (a directory is not hashed).
+        commands = {
+            "extract_b": [sys.executable, str(FAST_NATIVE_SCRIPT_PATH), "--fast-calib", str(paths["fast_calib"]),
+                          "--visualize", str(paths["fast_visualize"]), "--mode", "extract"],
+            "solve_b": [sys.executable, str(FAST_NATIVE_SCRIPT_PATH), "--rig-calib", str(paths["rig_calib"]),
+                        "--visualize", str(paths["fast_visualize"]), "--mode", "solve"],
+        }
+        if not all(native_command_state(c, self.runtime.host_os, self.runtime.host_arch)[0] for c in commands.values()):
+            return
+        for kind, command in commands.items():
+            existing = (tool_entries.get(kind) or {}).get("command")
+            if isinstance(existing, list) and existing and not _is_docker_command(existing):
+                continue
+            tool_entries[kind] = {"command": command, "revision": revision}
+
     def _apply_imported_docker_images(self, tools: dict, docker_images: dict) -> None:
         """Wire imported offline Docker image IDs into tools.tools when Docker mode applies."""
         if not isinstance(docker_images, dict) or not docker_images:
@@ -209,8 +262,11 @@ class StudioCalibrationService:
 
         fast_img = docker_images.get("fast")
         if isinstance(fast_img, dict) and fast_img.get("id"):
-            fast_native = prefer_native and all(
-                _is_native_command_ready((tool_entries.get(kind) or {}).get("command"))
+            # FAST prefers native on every OS; the imported image is only the fallback.
+            fast_native = prefers_native("fast", self.runtime.host_os) and all(
+                native_command_state(
+                    (tool_entries.get(kind) or {}).get("command"), self.runtime.host_os, self.runtime.host_arch
+                )[0]
                 for kind in SOLVER_GROUPS["fast"]
             )
             if not fast_native:
@@ -284,6 +340,7 @@ class StudioCalibrationService:
                         merged[key] = copy.deepcopy(value)
                 raw_tools = merged
             normalized = _normalize_tools_config(raw_tools, tools_base, self.data_root)
+            self._apply_bundled_fast_native(normalized)
             self._apply_imported_docker_images(normalized, settings.get("docker_images") or {})
             self._tools = normalized
             self._runtime_cache = None

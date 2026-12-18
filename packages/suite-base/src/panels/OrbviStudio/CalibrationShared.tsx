@@ -65,7 +65,8 @@ function GuidanceOverlay({
   const outline = boardOutlinePoints(view?.corners, view?.columns, view?.rows);
   const maxN = maxCellCount(cells);
   const hasHeatmap = showHeatmap && cells != undefined && cells.length > 0;
-  const hasCorners = view?.status === "detected" && view.corners != undefined && view.corners.length > 0;
+  const hasCorners =
+    view?.status === "detected" && view.corners != undefined && view.corners.length > 0;
 
   if (!hasHeatmap && !hasCorners) {
     return undefined;
@@ -183,7 +184,9 @@ export function RawFourCameraGrid({
                 cells={camStats?.cells}
                 showHeatmap={showHeatmap}
               />
-              {isHighlighted ? <span className="calib-camera-tile__badge">当前标定目标</span> : undefined}
+              {isHighlighted ? (
+                <span className="calib-camera-tile__badge">当前标定目标</span>
+              ) : undefined}
             </div>
             <footer className="calib-camera-tile__footer">
               <div className="calib-camera-tile__meta">
@@ -367,7 +370,13 @@ export function JobLogDrawer({
       </button>
       {open ? (
         <div className="calib-log-drawer__body">
-          {loading ? <p>读取中…</p> : error != undefined ? <p className="calib-error">{error}</p> : <pre>{logText}</pre>}
+          {loading ? (
+            <p>读取中…</p>
+          ) : error != undefined ? (
+            <p className="calib-error">{error}</p>
+          ) : (
+            <pre>{logText}</pre>
+          )}
         </div>
       ) : undefined}
     </div>
@@ -490,12 +499,13 @@ export function SolverRuntimeBanner({
     };
   }, [activeImportId, client]);
 
-  const dependencyDetails = extraDetails != undefined ? (
-    <details className="calib-copy">
-      <summary>标定依赖详情</summary>
-      {extraDetails}
-    </details>
-  ) : undefined;
+  const dependencyDetails =
+    extraDetails != undefined ? (
+      <details className="calib-copy">
+        <summary>标定依赖详情</summary>
+        {extraDetails}
+      </details>
+    ) : undefined;
   const solver = runtime?.solvers[role];
   if (runtime == undefined || solver == undefined) {
     return dependencyDetails;
@@ -570,7 +580,10 @@ export function SolverRuntimeBanner({
 
   if (solver.backend === "native") {
     return (
-      <section className="calib-runtime-banner calib-runtime-banner--ready" aria-label="求解引擎状态">
+      <section
+        className="calib-runtime-banner calib-runtime-banner--ready"
+        aria-label="求解引擎状态"
+      >
         <div className="calib-runtime-banner__head">
           <div className="calib-runtime-banner__title">
             <strong>
@@ -591,6 +604,9 @@ export function SolverRuntimeBanner({
         </div>
         {solver.revision != undefined && solver.revision.length > 0 ? (
           <div className="calib-runtime-banner__meta">版本：{solver.revision}</div>
+        ) : undefined}
+        {solver.warning != undefined && solver.warning.length > 0 ? (
+          <p className="calib-runtime-banner__warning">{solver.warning}</p>
         ) : undefined}
         {dependencyDetails}
       </section>
@@ -622,9 +638,10 @@ export function SolverRuntimeBanner({
       {docker.memory_gb != undefined ? <span>Docker 内存：{docker.memory_gb} GB</span> : undefined}
     </>
   );
-  const warning = solver.warning != undefined && solver.warning.length > 0 ? (
-    <p className="calib-runtime-banner__warning">{solver.warning}</p>
-  ) : undefined;
+  const warning =
+    solver.warning != undefined && solver.warning.length > 0 ? (
+      <p className="calib-runtime-banner__warning">{solver.warning}</p>
+    ) : undefined;
   const compact = role === "kalibr" && solver.ready && imageDisplay != undefined;
 
   return (
@@ -670,7 +687,9 @@ export function SolverRuntimeBanner({
       {compact ? (
         <details className="calib-runtime-details">
           <summary>
-            <span>镜像：<code>{imageDisplay}</code></span>
+            <span>
+              镜像：<code>{imageDisplay}</code>
+            </span>
             <span>{extraDetails != undefined ? "环境与标定详情" : "环境详情"}</span>
           </summary>
           <div className="calib-runtime-banner__meta">{imageMeta}</div>
@@ -681,7 +700,9 @@ export function SolverRuntimeBanner({
         <>
           {solver.ready && imageDisplay != undefined && (
             <div className="calib-runtime-banner__meta">
-              <span>镜像：<code>{imageDisplay}</code></span>
+              <span>
+                镜像：<code>{imageDisplay}</code>
+              </span>
               {imageMeta}
             </div>
           )}
@@ -695,8 +716,8 @@ export function SolverRuntimeBanner({
 
       {!docker.installed ? (
         <p className="calib-runtime-banner__hint">
-          A 站相机标定无需 Docker 可直接开始；B 站与 VINS 求解请先安装 Docker Desktop（macOS 亦可使用 OrbStack），
-          启动后点击「重新检测」并导入离线镜像包。
+          A 站相机标定无需 Docker 可直接开始；B 站与 VINS 求解请先安装 Docker Desktop（macOS
+          亦可使用 OrbStack）， 启动后点击「重新检测」并导入离线镜像包。
         </p>
       ) : undefined}
 
@@ -984,7 +1005,9 @@ function CalibrationAdvancedSettings({
           <div className="calib-tools-matrix__summary">
             <span>平台：{status.host_platform}</span>
             <span>Worker：{status.worker_ready ? "运行中" : "未运行"}</span>
-            {status.runtime != undefined ? <span>求解策略：{status.runtime.policy_label}</span> : undefined}
+            {status.runtime != undefined ? (
+              <span>求解策略：{status.runtime.policy_label}</span>
+            ) : undefined}
             <span>数据目录：{status.data_root}</span>
           </div>
           <ul>
@@ -994,7 +1017,11 @@ function CalibrationAdvancedSettings({
               return (
                 <li key={key} className={ok ? "is-ready" : "is-missing"}>
                   <span>{label}</span>
-                  <span>{ok ? `就绪${info.revision ? ` (${info.revision})` : ""}` : info?.error ?? "未配置"}</span>
+                  <span>
+                    {ok
+                      ? `就绪${info.revision ? ` (${info.revision})` : ""}`
+                      : (info?.error ?? "未配置")}
+                  </span>
                 </li>
               );
             })}

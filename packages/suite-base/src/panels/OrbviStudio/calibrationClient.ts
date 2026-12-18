@@ -78,6 +78,8 @@ export type SolverBackendStatus = {
   arch_mismatch: boolean;
   warning?: string | null;
   error?: string | null;
+  /** Why a configured native solver could not be used (Docker fallback applies). */
+  native_issue?: string | null;
 };
 
 export type DockerDaemonStatus = {
@@ -119,7 +121,7 @@ export type OfflineImageImportJob = {
 export type SolverRuntimeStatus = {
   host_os: string;
   host_arch: string;
-  policy: "linux_native_first" | "local_docker";
+  policy: "linux_native_first" | "native_first" | "local_docker";
   policy_label: string;
   offline_import_only: boolean;
   supported_archive_extensions: string[];
@@ -230,7 +232,13 @@ export type InstallationProgressEntry = {
 export type InstallationArchive = {
   id: string;
   created: string;
-  state: "prepared" | "starting" | "readback_verified" | "not_confirmed" | "manual_confirmed" | "superseded";
+  state:
+    | "prepared"
+    | "starting"
+    | "readback_verified"
+    | "not_confirmed"
+    | "manual_confirmed"
+    | "superseded";
   sn: string;
   host: string;
   port: number;
@@ -511,8 +519,7 @@ export class CalibrationClient {
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
         method: options?.method ?? "GET",
-        headers:
-          options?.body != undefined ? { "Content-Type": "application/json" } : undefined,
+        headers: options?.body != undefined ? { "Content-Type": "application/json" } : undefined,
         body: options?.body != undefined ? JSON.stringify(options.body) : undefined,
       });
     } catch {

@@ -16,6 +16,17 @@ const path = require("path");
 function makeElectronBuilderConfig(params) {
   const adapterStage = path.resolve(__dirname, "../../../native/orbvi-adapter/stage");
   const calibrationDir = path.resolve(__dirname, "../../../native/orbvi-calibration");
+  // stage/bin may hold FAST contract stubs (scripts/stage_fast_native.py --stub); never ship them by accident.
+  const fastNativeManifest = path.join(calibrationDir, "stage", "fast-native.json");
+  if (
+    fs.existsSync(fastNativeManifest) &&
+    JSON.parse(fs.readFileSync(fastNativeManifest, "utf8")).stub === true &&
+    process.env.ORBVI_ALLOW_FAST_STUB !== "1"
+  ) {
+    throw new Error(
+      `${fastNativeManifest} marks FAST stub binaries; stage real ones or set ORBVI_ALLOW_FAST_STUB=1`,
+    );
+  }
   const adapterResources = [
     ...(fs.existsSync(adapterStage)
       ? [
@@ -132,6 +143,11 @@ function makeElectronBuilderConfig(params) {
         arch: ["universal"],
       },
       category: "public.app-category.developer-tools",
+      // Staged native tools (orbvi-adapter, orbvi-calibration stage/bin + stage/lib) are
+      // single-arch and byte-identical in the x64 and arm64 halves of a universal build;
+      // @electron/universal rejects identical Mach-O files unless they match this pattern.
+      // The calibration service checks the binary arch and falls back to Docker on mismatch.
+      x64ArchFiles: "Contents/Resources/{orbvi-adapter,orbvi-calibration}/**",
       icon: path.join(__dirname, "../resources/icon/icon.icns"),
       entitlements: path.join(__dirname, "../resources/mac/entitlements.plist"),
       entitlementsInherit: path.join(__dirname, "../resources/mac/entitlements.plist"),

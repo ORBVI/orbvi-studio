@@ -1,0 +1,468 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Native (ROS-free, Docker-free) FAST path: adapter, stubs, staging and runtime selection."""
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+for entry in (ROOT, SCRIPTS):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
+
+import fast_native  # noqa: E402
+import stage_fast_native  # noqa: E402
+from hscalib.adapters import collect  # noqa: E402
+from studio_calibration import docker_runtime, service as service_module  # noqa: E402
+from studio_calibration.docker_runtime import SolverRuntimeManager, binary_architectures, native_command_state  # noqa: E402
+from studio_calibration.service import StudioCalibrationService  # noqa: E402
+
+B_CONFIG = ROOT / "config" / "4vl-b-extraction.json"
+ADAPTER = SCRIPTS / "fast_native.py"
+
+
+def livox(count: int, timebase: int = 1_000) -> bytes:
+    header = struct.pack("<QIBBBB", timebase, count, 1, 0, 0, 0)
+    return header + b"".join(struct.pack("<IfffBBB", i, 2.0, 0.1 * i, 0.5, 10, 0, 1) for i in range(count))
+
+
+def make_dataset(root: Path, *, cameras=(0, 1, 2, 3), counts=(3, 4), point_count=None) -> Path:
+    dataset = root / "dataset"
+    (dataset / "clouds").mkdir(parents=True)
+    (dataset / "images").mkdir()
+    clouds = []
+    for index, count in enumerate(counts):
+        path = f"clouds/{index:03d}.livox"
+        (dataset / path).write_bytes(livox(count))
+        clouds.append({"path": path, "timestamp_ns": 1_700_000_000_000_000_000 + index, "frame_id": "livox_frame"})
+    images = []
+    for camera in cameras:
+        path = f"images/cam{camera}.jpg"
+        (dataset / path).write_bytes(b"\xff\xd8jpeg-cam" + bytes([camera]))
+        images.append({"camera_index": camera, "path": path})
+    export = {"schema_version": "hscalib-b-export-v1", "complete": 1, "clouds": clouds, "images": images,
+              "point_count": sum(counts) if point_count is None else point_count,
+              "cloud_preview": [[2.0, 0.0, 0.5, 10.0]]}
+    (dataset / "export.json").write_text(json.dumps(export), encoding="utf-8")
+    return dataset
+
+
+def stub_bin(root: Path) -> Path:
+    bin_dir = root / "stage" / "bin"
+    stage_fast_native.write_stub_tools(bin_dir, python=sys.executable)
+    return bin_dir
+
+
+def run_adapter(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(ADAPTER), *args], capture_output=True, text=True,
+                          env={**os.environ, **(env or {})}, timeout=60, check=False)
+
+
+class FastNativeAdapterTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.bin_dir = stub_bin(self.root)
+        self.job = self.root / "job"
+        (self.job / "inputs").mkdir(parents=True)
+        self.camera_config = self.job / "inputs" / "camera_config.yaml"
+        self.camera_config.write_text("%YAML:1.0\ncam0: {}\n", encoding="utf-8")
+        self.dataset = make_dataset(self.job)
+        self.serial = "job-b-0001"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def extract(self, env: dict | None = None, dataset: Path | None = None) -> subprocess.CompletedProcess:
+        return run_adapter("--bin-dir", str(self.bin_dir), "--mode", "extract", "--input", str(dataset or self.dataset),
+                           "--output", str(self.job / "output"), "--camera-config", str(self.camera_config),
+                           "--config", str(B_CONFIG), "--serial", self.serial, env=env)
+
+    def test_parameters_keep_runner_keys_without_ros(self) -> None:
+        config = json.loads(B_CONFIG.read_text(encoding="utf-8"))
+        params = fast_native.fast_parameters(config)
+        for key, value in config["lidar"].items():
+            self.assertEqual(params[key], value)
+        board = config["board"]
+        self.assertEqual(params["marker_size"], board["marker_size"])
+        self.assertEqual(params["delta_width_qr_center"], board["marker_half_width"])
+        self.assertEqual(params["delta_height_qr_center"], board["marker_half_height"])
+        self.assertEqual(params["delta_width_circles"], board["center_width"])
+        self.assertEqual(params["delta_height_circles"], board["center_height"])
+        self.assertEqual(params["marker_ids"], board["marker_ids"])
+        self.assertEqual(params["max_board_reproj_rms_px"], config["solver"]["max_board_reproj_rms_px"])
+        self.assertEqual(params["min_detected_markers"], config["solver"]["min_detected_markers"])
+        self.assertEqual(params["max_single_center_rmse_m"], config["thresholds"]["max_center_rms_m"])
+        self.assertFalse(params["publish_debug"])
+        self.assertNotIn("lidar_topic", params)
+        self.assertNotIn("bag_path", params)
+        # Defaults match runner.py when optional sections are absent.
+        minimal = fast_native.fast_parameters({"board": board, "lidar": {}})
+        self.assertEqual((minimal["max_incidence_deg"], minimal["max_board_reproj_rms_px"], minimal["min_detected_markers"],
+                          minimal["board_cauchy_scale_px"], minimal["max_plane_points_per_scene"],
+                          minimal["max_single_center_rmse_m"]), (100, 1, 3, 1, 300, 0.02))
+
+    def test_extract_layout_matches_runner_and_engine_accepts_it(self) -> None:
+        proc = self.extract()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        out = self.job / "output"
+        self.assertIn("fast_native: fast_calib = ", proc.stdout)
+        for camera in range(4):
+            echo = json.loads((out / f"cam{camera}/stub-run/params.echo.json").read_text(encoding="utf-8"))
+            self.assertEqual(echo["camera_name"], f"cam{camera}")
+            self.assertEqual(echo["lidar_export_dir"], str(self.dataset))
+            self.assertEqual(echo["image_path"], str(self.dataset / f"images/cam{camera}.jpg"))
+            self.assertEqual(echo["output_path"], str(out / f"cam{camera}"))
+            self.assertEqual(echo["serial_number"], self.serial)
+            self.assertEqual(echo["camera_config_path"], str(self.camera_config))  # verbatim, not resolved
+            self.assertNotIn("bag_path", echo)
+        report = json.loads((out / "extraction-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["accepted_cameras"], 4)
+        self.assertEqual([a["exit_code"] for a in report["attempts"]], [0, 0, 0, 0])
+        scene_file = json.loads((out / "scene.json").read_text(encoding="utf-8"))
+        scene = scene_file["scenes"][0]
+        self.assertEqual(scene["name"], self.serial)
+        self.assertEqual([o["camera_index"] for o in scene["observations"]], [0, 1, 2, 3])
+        for observation in scene["observations"]:
+            self.assertTrue(Path(observation["source_image"]).is_file())
+            self.assertTrue(Path(observation["source_image"]).is_relative_to(out / "visualization"))
+        self.assertEqual(scene["cloud_preview"], [[2.0, 0.0, 0.5, 10.0]])
+        self.assertEqual(len(scene["camera_images"]), 4)
+        self.assertIn("board", scene_file)
+        self.assertNotIn("_report", scene_file)
+        visual = json.loads((out / "visualization/visualization.json").read_text(encoding="utf-8"))
+        self.assertEqual(visual["view_count"], 4)
+        self.assertFalse((out / "capture.bag").exists())
+
+        result = collect({"kind": "extract_b", "id": self.serial, "a_dependency": {"sha256": "x"}}, self.job, 0)
+        self.assertTrue(result["extraction_complete"])
+        self.assertEqual(result["camera_indices"], [0, 1, 2, 3])
+
+    def test_extract_keeps_accepted_cameras_when_some_fail(self) -> None:
+        proc = self.extract(env={"FAST_STUB_FAIL_CAMERAS": "cam1"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = self.job / "output"
+        attempts = json.loads((out / "extraction-report.json").read_text(encoding="utf-8"))["attempts"]
+        failed = next(a for a in attempts if a["camera_index"] == 1)
+        self.assertEqual(failed["exit_code"], 3)
+        self.assertEqual(failed["failure_reason"], "stub: injected failure")
+        scene = json.loads((out / "scene.json").read_text(encoding="utf-8"))["scenes"][0]
+        self.assertEqual([o["camera_index"] for o in scene["observations"]], [0, 2, 3])
+        views = json.loads((out / "visualization/visualization.json").read_text(encoding="utf-8"))["views"]
+        raw = next(v for v in views if v["camera_index"] == 1)
+        self.assertEqual((raw["image"], raw["failure_reason"]), ("raw-cam1.jpg", "stub: injected failure"))
+
+    def test_extract_exits_1_when_no_camera_is_accepted(self) -> None:
+        proc = self.extract(env={"FAST_STUB_FAIL_CAMERAS": "cam0,cam1,cam2,cam3"})
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("No camera produced an accepted FAST scene", proc.stderr)
+        out = self.job / "output"
+        self.assertTrue((out / "extraction-report.json").is_file())
+        self.assertFalse((out / "scene.json").exists())
+
+    def test_extract_rejects_inconsistent_export_before_running_fast(self) -> None:
+        bad = make_dataset(self.root / "bad", point_count=999)
+        proc = self.extract(dataset=bad)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("B point count mismatch", proc.stderr)
+        self.assertFalse((self.job / "output" / "cam0").exists())
+        shutil.rmtree(self.job / "output")
+        truncated = make_dataset(self.root / "truncated")
+        (truncated / "clouds/000.livox").write_bytes(livox(3)[:-5])
+        self.assertIn("Livox point count does not match payload", self.extract(dataset=truncated).stderr)
+
+    def test_extract_fails_when_visualizer_fails_or_tool_missing(self) -> None:
+        proc = self.extract(env={"FAST_STUB_VISUALIZE_EXIT": "1"})
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("fast_visualize exited 1", proc.stderr)
+        (self.bin_dir / "rig_calib").unlink()
+        solve = run_adapter("--bin-dir", str(self.bin_dir), "--mode", "solve", "--input", "x", "--output",
+                            str(self.root / "o"), "--serial", "s")
+        self.assertEqual(solve.returncode, 1)
+        self.assertIn("missing native tool rig_calib", solve.stderr)
+
+    def test_extract_requires_camera_config_and_config(self) -> None:
+        proc = run_adapter("--bin-dir", str(self.bin_dir), "--mode", "extract", "--input", "a", "--output", "b",
+                           "--serial", "c")
+        self.assertEqual(proc.returncode, 2)
+        no_tools = subprocess.run([sys.executable, str(ADAPTER), "--mode", "solve", "--input", "a", "--output", "b",
+                                   "--serial", "c"], capture_output=True, text=True, check=False)
+        self.assertEqual(no_tools.returncode, 2)
+        self.assertIn("--bin-dir or explicit", no_tools.stderr)
+
+    def test_explicit_tool_paths_override_bin_dir(self) -> None:
+        other = self.root / "other-bin"
+        stage_fast_native.write_stub_tools(other, python=sys.executable)
+        (self.bin_dir / "fast_calib").unlink()  # --bin-dir alone would now fail
+        proc = run_adapter("--bin-dir", str(self.bin_dir), "--fast-calib", str(other / "fast_calib"), "--mode", "extract",
+                           "--input", str(self.dataset), "--output", str(self.job / "output"),
+                           "--camera-config", str(self.camera_config), "--config", str(B_CONFIG), "--serial", self.serial)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"fast_calib = {(other / 'fast_calib').resolve()}", proc.stdout)
+        self.assertIn(f"fast_visualize = {(self.bin_dir / 'fast_visualize').resolve()}", proc.stdout)
+        missing = run_adapter("--rig-calib", str(other / "nope"), "--visualize", str(other / "fast_visualize"),
+                              "--mode", "solve", "--input", "x", "--output", str(self.root / "o"), "--serial", "s")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("native tool rig_calib not found", missing.stderr)
+
+    def _solve_job(self, code: int) -> tuple[Path, subprocess.CompletedProcess]:
+        if not (self.job / "output/scene.json").is_file():
+            self.assertEqual(self.extract().returncode, 0)
+        job = self.root / f"solve-{code}"
+        (job / "inputs").mkdir(parents=True)
+        camera = job / "inputs" / "camera_config.yaml"
+        camera.write_text(self.camera_config.read_text(encoding="utf-8"), encoding="utf-8")
+        manifest = json.loads((self.job / "output/scene.json").read_text(encoding="utf-8"))
+        manifest["camera_config_path"] = str(camera)
+        (job / "inputs/manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        proc = run_adapter("--bin-dir", str(self.bin_dir), "--mode", "solve", "--input", str(job / "inputs/manifest.json"),
+                           "--output", str(job / "output"), "--serial", job.name,
+                           env={"FAST_STUB_SOLVE_EXIT": str(code)})
+        return job, proc
+
+    def test_solve_passes_exit_codes_through_and_renders_on_0_and_6(self) -> None:
+        request = {"kind": "solve_b", "id": "s", "a_dependency": {"sha256": "x"}}
+        job, proc = self._solve_job(0)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((job / "output/visualization/visualization.json").is_file())
+        result = collect(request, job, 0)
+        self.assertEqual((result["solver_status"], result["quality_status"]), ("succeeded", "passed"))
+
+        job, proc = self._solve_job(6)
+        self.assertEqual(proc.returncode, 6)
+        self.assertTrue((job / "output/visualization/visualization.json").is_file())
+        self.assertEqual(collect(request, job, 6)["quality_status"], "failed")
+
+        job, proc = self._solve_job(3)
+        self.assertEqual(proc.returncode, 3)
+        self.assertFalse((job / "output/visualization").exists())
+        self.assertEqual(collect(request, job, 3)["solver_status"], "failed")
+
+    def test_tool_lookup_and_library_environment(self) -> None:
+        self.assertEqual(fast_native.tool_path(self.bin_dir, "fast_calib"), self.bin_dir / "fast_calib")
+        (self.bin_dir.parent / "lib").mkdir()
+        env = fast_native.tool_environment(self.bin_dir)
+        key = "PATH" if os.name == "nt" else ("DYLD_FALLBACK_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
+        self.assertEqual(env[key].split(os.pathsep)[:2], [str(self.bin_dir), str(self.bin_dir.parent / "lib")])
+        with TemporaryDirectory() as other:
+            (Path(other) / "fast_calib.exe").write_bytes(b"MZ")
+            self.assertEqual(fast_native.tool_path(Path(other), "fast_calib", windows=True).name, "fast_calib.exe")
+            with self.assertRaises(fast_native.AdapterError):
+                fast_native.tool_path(Path(other), "fast_calib", windows=False)
+
+
+class FastNativeStagingTest(unittest.TestCase):
+    def test_stub_stage_writes_manifest(self) -> None:
+        with TemporaryDirectory() as tmp:
+            result = stage_fast_native.stage_fast_native(Path(tmp) / "stage", source=None, stub=True, revision="",
+                                                         search_dirs=[], python=sys.executable)
+            manifest = json.loads(Path(result["manifest"]).read_text(encoding="utf-8"))
+            self.assertTrue(manifest["stub"])
+            self.assertEqual(manifest["revision"], "fast-native-stub")
+            self.assertEqual(set(manifest["tools"]), {"fast_calib", "rig_calib", "fast_visualize"})
+
+    def test_copy_real_tools_accepts_install_layouts(self) -> None:
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "install"
+            (source / "lib/fast_calib").mkdir(parents=True)
+            (source / "bin").mkdir()
+            for name, where in (("fast_calib", "lib/fast_calib"), ("rig_calib", "lib/fast_calib"), ("visualize", "bin")):
+                (source / where / name).write_bytes(b"\x7fELF")
+            tools = stage_fast_native.copy_real_tools(source, Path(tmp) / "stage/bin", windows=False)
+            self.assertEqual(tools["fast_visualize"].name, "fast_visualize")
+            self.assertTrue(os.access(tools["fast_calib"], os.X_OK))
+            with self.assertRaises(FileNotFoundError):
+                stage_fast_native.copy_real_tools(source, Path(tmp) / "win/bin", windows=True)
+
+    def test_pe_import_walk_and_windows_dll_bundling(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir, deps = root / "bin", root / "vcpkg"
+            bin_dir.mkdir()
+            deps.mkdir()
+            (bin_dir / "fast_calib.exe").write_bytes(minimal_pe(["pcl_common.dll", "KERNEL32.dll"], delay=["opencv_core4.dll"]))
+            (deps / "pcl_common.dll").write_bytes(minimal_pe(["boost_system.dll", "api-ms-win-crt-runtime-l1-1-0.dll"]))
+            (deps / "opencv_core4.dll").write_bytes(minimal_pe([]))
+            (deps / "boost_system.dll").write_bytes(minimal_pe([]))
+            self.assertEqual(stage_fast_native.pe_imports(bin_dir / "fast_calib.exe"),
+                             ["pcl_common.dll", "KERNEL32.dll", "opencv_core4.dll"])
+            copied = stage_fast_native.bundle_windows_dlls(bin_dir, [deps])
+            self.assertEqual(sorted(copied), ["boost_system.dll", "opencv_core4.dll", "pcl_common.dll"])
+            (deps / "boost_system.dll").unlink()
+            (bin_dir / "boost_system.dll").unlink()
+            with self.assertRaises(RuntimeError):
+                stage_fast_native.bundle_windows_dlls(bin_dir, [deps])
+
+
+def minimal_pe(imports: list[str], delay: list[str] = (), machine: int = 0x8664) -> bytes:
+    """A PE32+ image with one section holding import / delay-import descriptors and DLL names."""
+    section_rva, raw = 0x1000, 0x200
+    blob = bytearray()
+    names = {}
+    for name in [*imports, *delay]:
+        names[name] = len(blob)
+        blob += name.encode() + b"\0"
+    import_off = (len(blob) + 3) & ~3
+    blob += b"\0" * (import_off - len(blob))
+    for name in imports:
+        blob += struct.pack("<IIIII", 0, 0, 0, section_rva + names[name], 0)
+    blob += b"\0" * 20
+    delay_off = len(blob)
+    for name in delay:
+        blob += struct.pack("<8I", 1, section_rva + names[name], 0, 0, 0, 0, 0, 0)
+    blob += b"\0" * 32
+    pe = 0x40
+    optional_size = 112 + 16 * 8
+    header = bytearray(raw)
+    header[0:2] = b"MZ"
+    struct.pack_into("<I", header, 0x3C, pe)
+    header[pe:pe + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", header, pe + 4, machine, 1, 0, 0, 0, optional_size, 0x22)
+    optional = pe + 24
+    struct.pack_into("<H", header, optional, 0x20B)
+    directories = optional + 112
+    if imports:
+        struct.pack_into("<II", header, directories + 8, section_rva + import_off, (len(imports) + 1) * 20)
+    if delay:
+        struct.pack_into("<II", header, directories + 13 * 8, section_rva + delay_off, (len(delay) + 1) * 32)
+    section = optional + optional_size
+    header[section:section + 8] = b".rdata\0\0"
+    struct.pack_into("<IIII", header, section + 8, len(blob), section_rva, len(blob), raw)
+    return bytes(header) + bytes(blob)
+
+
+class FastNativeRuntimeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.bin_dir = stub_bin(self.root)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def tools(self, bin_dir: Path | None = None) -> dict:
+        bin_dir = bin_dir or self.bin_dir
+        return {"tools": {kind: {"command": [sys.executable, str(ADAPTER), "--bin-dir", str(bin_dir), "--mode", mode],
+                                 "revision": "fast-rosfree-test"}
+                          for kind, mode in (("extract_b", "extract"), ("solve_b", "solve"))}}
+
+    def check(self, host_os: str, tools: dict, *, docker: str | None = None, saved=None) -> dict:
+        manager = SolverRuntimeManager(self.root / "data", host_os=host_os, host_arch="arm64")
+        with patch.object(docker_runtime, "find_docker_executable", return_value=docker), \
+             patch.object(SolverRuntimeManager, "_inspect_docker_daemon", return_value={
+                 "installed": bool(docker), "executable": docker or "", "daemon_running": bool(docker),
+                 "server_version": "", "architecture": "arm64", "memory_gb": 16, "memory_sufficient": True,
+                 "recommended_memory_gb": 8, "mount_ready": True, "mount_error": None,
+                 "error": None if docker else "本机未安装 Docker"}), \
+             patch.object(SolverRuntimeManager, "inspect_image", return_value={
+                 "id": "sha256:" + "b" * 64, "tags": ["orbvi/fast:1"], "architecture": "arm64",
+                 "size_bytes": 1, "created": "", "labels": {}}):
+            return manager.check(tools, saved)
+
+    def test_native_fast_preferred_on_every_os_kalibr_unchanged(self) -> None:
+        for host_os in ("darwin", "windows", "linux"):
+            status = self.check(host_os, self.tools())
+            fast = status["solvers"]["fast"]
+            self.assertEqual((fast["backend"], fast["ready"], fast["revision"]), ("native", True, "fast-rosfree-test"))
+            self.assertEqual(status["solvers"]["kalibr"]["backend"], "docker")
+            self.assertEqual(status["policy"], "linux_native_first" if host_os == "linux" else "native_first")
+        self.assertIn("FAST-Calib2", self.check("darwin", self.tools())["policy_label"])
+
+    def test_stub_manifest_surfaces_warning(self) -> None:
+        stage_fast_native.write_manifest(self.bin_dir.parent, {}, revision="stub", stub=True, libraries=[])
+        self.assertIn("桩程序", self.check("darwin", self.tools())["solvers"]["fast"]["warning"])
+
+    def test_missing_native_tool_falls_back_to_docker(self) -> None:
+        (self.bin_dir / "fast_visualize").unlink()
+        saved = {"fast": {"id": "sha256:" + "b" * 64, "tag": "orbvi/fast:1"}}
+        fast = self.check("darwin", self.tools(), docker="/usr/local/bin/docker", saved=saved)["solvers"]["fast"]
+        self.assertEqual((fast["backend"], fast["ready"]), ("docker", True))
+        self.assertIn("fast_visualize", fast["native_issue"])
+        self.assertIn("已回退本机 Docker", fast["warning"])
+        fast = self.check("windows", self.tools())["solvers"]["fast"]
+        self.assertEqual((fast["backend"], fast["ready"]), ("docker", False))
+        self.assertIn("fast_visualize", fast["error"])
+        self.assertIn("Docker 兜底也不可用", fast["error"])
+        missing_dir = self.check("darwin", self.tools(self.root / "nowhere"))["solvers"]["fast"]["native_issue"]
+        self.assertIn("目录不存在", missing_dir)
+
+    def test_explicit_paths_need_only_the_tools_of_their_mode(self) -> None:
+        def command(mode: str, **paths: Path) -> list[str]:
+            flags = [item for flag, path in paths.items() for item in (f"--{flag.replace('_', '-')}", str(path))]
+            return [sys.executable, str(ADAPTER), *flags, "--mode", mode]
+        extract = command("extract", fast_calib=self.bin_dir / "fast_calib", visualize=self.bin_dir / "fast_visualize")
+        solve = command("solve", rig_calib=self.bin_dir / "rig_calib", visualize=self.bin_dir / "fast_visualize")
+        tools = {"tools": {"extract_b": {"command": extract}, "solve_b": {"command": solve}}}
+        self.assertEqual(self.check("windows", tools)["solvers"]["fast"]["backend"], "native")
+        (self.bin_dir / "rig_calib").unlink()
+        self.assertEqual(native_command_state(extract, "darwin", "arm64"), (True, None))
+        ready, issue = native_command_state(solve, "darwin", "arm64")
+        self.assertFalse(ready)
+        self.assertIn("rig_calib", issue)
+
+    def test_arch_detection_rejects_unrunnable_binaries(self) -> None:
+        mach_x64 = b"\xcf\xfa\xed\xfe" + (0x01000007).to_bytes(4, "little")
+        fat = b"\xca\xfe\xba\xbe" + (2).to_bytes(4, "big") + (0x01000007).to_bytes(4, "big") + b"\0" * 16 \
+            + (0x0100000C).to_bytes(4, "big") + b"\0" * 16
+        elf_x64 = b"\x7fELF" + b"\0" * 14 + (0x3E).to_bytes(2, "little")
+        samples = {"mach": mach_x64, "fat": fat, "elf": elf_x64, "pe": minimal_pe([], machine=0xAA64), "sh": b"#!/bin/sh\n"}
+        arches = {}
+        for name, data in samples.items():
+            (self.root / name).write_bytes(data)
+            arches[name] = binary_architectures(self.root / name)
+        self.assertEqual(arches, {"mach": {"amd64"}, "fat": {"amd64", "arm64"}, "elf": {"amd64"}, "pe": {"arm64"},
+                                  "sh": set()})
+        (self.bin_dir / "fast_calib").write_bytes(elf_x64)
+        command = self.tools()["tools"]["extract_b"]["command"]
+        ready, issue = native_command_state(command, "linux", "arm64")
+        self.assertFalse(ready)
+        self.assertIn("架构", issue)
+        (self.bin_dir / "fast_calib").write_bytes(mach_x64)
+        self.assertEqual(native_command_state(command, "darwin", "arm64"), (True, None))  # Rosetta
+
+    def test_service_wires_staged_tools_and_keeps_docker_as_fallback(self) -> None:
+        image = {"fast": {"id": "sha256:" + "c" * 64, "tag": "orbvi/fast:2"}}
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"docker_images": image}), encoding="utf-8")
+        with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.bin_dir):
+            svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="darwin", host_arch="arm64")
+        command = svc._tools["tools"]["extract_b"]["command"]
+        self.assertEqual(command[1:], [str(ADAPTER), "--fast-calib", str(self.bin_dir / "fast_calib"),
+                                       "--visualize", str(self.bin_dir / "fast_visualize"), "--mode", "extract"])
+        solve = svc._tools["tools"]["solve_b"]["command"]
+        self.assertEqual(solve[2:4], ["--rig-calib", str(self.bin_dir / "rig_calib")])
+        # Explicit absolute paths let the job snapshot freeze each binary's SHA-256.
+        from hscalib.jobs import tool_snapshot
+        frozen = tool_snapshot(svc._tools, "solve_b")["command_file_sha256"]
+        self.assertIn(str(self.bin_dir / "rig_calib"), frozen)
+        self.assertIn(str(self.bin_dir / "fast_visualize"), frozen)
+        with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
+            svc = StudioCalibrationService(self.root / "svc2", config, auto_worker=False, host_os="darwin", host_arch="arm64")
+        self.assertIn("--image", svc._tools["tools"]["extract_b"]["command"])
+
+    def test_tools_json_relative_bin_dir_is_resolved(self) -> None:
+        tools_file = self.root / "stage" / "tools.json"
+        tools_file.write_text(json.dumps({"tools": {
+            kind: {"command": ["python3", "scripts/fast_native.py", "--bin-dir", "bin", "--mode", mode]}
+            for kind, mode in (("extract_b", "extract"), ("solve_b", "solve"))}}), encoding="utf-8")
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"tools_file": str(tools_file)}), encoding="utf-8")
+        with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
+            svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="windows", host_arch="arm64")
+        command = svc._tools["tools"]["extract_b"]["command"]
+        self.assertEqual(command[1], str(ADAPTER))
+        self.assertEqual(command[3], str(self.bin_dir.resolve()))
+        with patch.object(docker_runtime, "find_docker_executable", return_value=None):
+            self.assertEqual(svc.runtime_check(force=True)["solvers"]["fast"]["backend"], "native")
+
+
+if __name__ == "__main__":
+    unittest.main()

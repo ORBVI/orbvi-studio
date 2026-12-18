@@ -7,25 +7,29 @@
   "tools": {
     "extract_b": {
       "command": [
-        "/usr/bin/python3",
-        "scripts/fast_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_FAST_IMAGE_ID",
+        "python3",
+        "scripts/fast_native.py",
+        "--fast-calib",
+        "stage/bin/fast_calib",
+        "--visualize",
+        "stage/bin/fast_visualize",
         "--mode",
         "extract"
       ],
-      "revision": "fast-calib2"
+      "revision": "fast-calib2-rosfree"
     },
     "solve_b": {
       "command": [
-        "/usr/bin/python3",
-        "scripts/fast_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_FAST_IMAGE_ID",
+        "python3",
+        "scripts/fast_native.py",
+        "--rig-calib",
+        "stage/bin/rig_calib",
+        "--visualize",
+        "stage/bin/fast_visualize",
         "--mode",
         "solve"
       ],
-      "revision": "fast-calib2"
+      "revision": "fast-calib2-rosfree"
     },
     "export_vins": {
       "command": [
