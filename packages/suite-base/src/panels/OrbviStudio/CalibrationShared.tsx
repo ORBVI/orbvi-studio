@@ -419,6 +419,7 @@ export function SolverRuntimeBanner({
   if (runtime == undefined || solver == undefined) {
     return dependencyDetails;
   }
+  const unsupported = !solver.ready && solver.supported === false;
 
   const handleRecheck = async (): Promise<void> => {
     setBusy(true);
@@ -444,7 +445,7 @@ export function SolverRuntimeBanner({
             求解引擎：{SOLVER_TITLES[role]} · 本机原生 ({runtime.host_arch})
           </strong>
           <span className={`calib-pill ${solver.ready ? "calib-pill--pass" : "calib-pill--fail"}`}>
-            {solver.ready ? "就绪" : "未就绪"}
+            {solver.ready ? "就绪" : unsupported ? "暂不支持" : "未就绪"}
           </span>
         </div>
         <button
@@ -466,7 +467,9 @@ export function SolverRuntimeBanner({
       ) : undefined}
       {!solver.ready ? (
         <p className="calib-runtime-banner__hint">
-          {SOLVER_SCOPE_HINTS[role]}配置完成后点击「重新检测」。
+          {unsupported
+            ? `当前平台（${runtime.host_os} / ${runtime.host_arch}）暂无${SOLVER_TITLES[role]}原生构建，请在受支持的平台上完成此步骤。`
+            : `${SOLVER_SCOPE_HINTS[role]}配置完成后点击「重新检测」。`}
         </p>
       ) : undefined}
       {solver.warning != undefined && solver.warning.length > 0 ? (
@@ -520,12 +523,14 @@ export function CalibrationSettingsPanel({
     }
     if (missing.length > 0) {
       const labels = missing.map(([, label]) => label).join("、");
-      const solverIssue = Object.values(status.runtime?.solvers ?? {}).some(
-        (solver) => !solver.ready,
-      );
-      const hint = solverIssue
-        ? "B 站与 VINS 求解只使用本机原生求解工具，请在「高级设置」中查看缺失项，并在工具配置文件中配置对应的原生工具。"
-        : "请在「高级设置」中查看缺失原因并检查工具配置文件路径。";
+      const solvers = Object.values(status.runtime?.solvers ?? {});
+      const solverIssue = solvers.some((solver) => !solver.ready);
+      const platformIssue = solvers.some((solver) => !solver.ready && solver.supported === false);
+      const hint = platformIssue
+        ? "部分求解工具在当前平台暂无原生构建（见各求解页面的说明），其余项请在「高级设置」中查看缺失原因。"
+        : solverIssue
+          ? "B 站与 VINS 求解只使用本机原生求解工具，请在「高级设置」中查看缺失项，并在工具配置文件中配置对应的原生工具。"
+          : "请在「高级设置」中查看缺失原因并检查工具配置文件路径。";
       issues.push(`${labels} 未就绪。${hint}`);
     }
   }

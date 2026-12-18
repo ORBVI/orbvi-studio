@@ -128,7 +128,9 @@ describe("4VL calibration guidance helpers", () => {
     expect(formatVinsProgress({ ...progress, vins_pair_id: 3, vins_stage: "camera" })).toBe(
       "4/4 左—前 · 双目标定",
     );
-    expect(formatVinsProgress({ ...progress, phase: "converting_vins" })).toBe("正在生成 VINS 配置文件");
+    expect(formatVinsProgress({ ...progress, phase: "converting_vins" })).toBe(
+      "正在生成 VINS 配置文件",
+    );
   });
 
   it("computes hscalib heatmap colors accurately", () => {
@@ -238,7 +240,14 @@ const MOCK_GUIDANCE = {
   collection_status: "not_evaluated",
   cameras: {},
   pairs: {
-    "front-right": { name: "前右", roles: ["front", "right"], count: 4, confirmed: 4, both_detected: 5, target: 20 },
+    "front-right": {
+      name: "前右",
+      roles: ["front", "right"],
+      count: 4,
+      confirmed: 4,
+      both_detected: 5,
+      target: 20,
+    },
   },
   latest: {},
   hints: [{ kind: "pair", target: "front-right", priority: 1, text: "请补充前右共视" }],
@@ -270,25 +279,37 @@ describe("CalibrationSettingsPanel", () => {
     const input = screen.getByDisplayValue<HTMLInputElement>("/opt/tools.json");
     fireEvent.change(input, { target: { value: "/new/tools.json" } });
     rerender(<CalibrationSettingsPanel {...props} statusError="暂时无法连接" />);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "保存并重载工具配置" }).disabled).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "保存并重载工具配置" }).disabled,
+    ).toBe(true);
     rerender(
-      <CalibrationSettingsPanel {...props} status={{ ...MOCK_STATUS, config: { ...MOCK_STATUS.config } }} />,
+      <CalibrationSettingsPanel
+        {...props}
+        status={{ ...MOCK_STATUS, config: { ...MOCK_STATUS.config } }}
+      />,
     );
     expect(input.value).toBe("/new/tools.json");
     fireEvent.click(screen.getByRole("button", { name: "保存并重载工具配置" }));
     await screen.findByText("配置已保存并重新加载");
-    expect(props.onSaveConfig).toHaveBeenCalledWith(expect.objectContaining({ tools_file: "/new/tools.json" }));
+    expect(props.onSaveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ tools_file: "/new/tools.json" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "收起高级设置" }));
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
   it("surfaces missing tools, worker and service failures without exposing configuration", () => {
-    const status = { ...MOCK_STATUS, tools: { ...MOCK_STATUS.tools, solve_vins: { available: false } } };
+    const status = {
+      ...MOCK_STATUS,
+      tools: { ...MOCK_STATUS.tools, solve_vins: { available: false } },
+    };
     const { rerender } = render(<CalibrationSettingsPanel {...props} status={status} />);
     expect(screen.getByText("标定环境异常 · 8/9 项就绪")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("VINS 联合求解 (Kalibr) 未就绪");
     expect(screen.queryByRole("textbox")).toBeNull();
-    rerender(<CalibrationSettingsPanel {...props} status={{ ...MOCK_STATUS, worker_ready: false }} />);
+    rerender(
+      <CalibrationSettingsPanel {...props} status={{ ...MOCK_STATUS, worker_ready: false }} />,
+    );
     expect(screen.getByRole("alert").textContent).toContain("请重启本地标定服务");
     rerender(<CalibrationSettingsPanel {...props} status={MOCK_STATUS} statusError="连接失败" />);
     expect(screen.getByRole("alert").textContent).toContain("服务地址");
@@ -380,7 +401,10 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
     expect(screen.getByText("标定环境正常 · 9/9 项就绪")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
     await screen.findByRole("button", { name: "重新检测" });
-    expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining("/runtime/check"), expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      expect.stringContaining("/runtime/check"),
+      expect.anything(),
+    );
   });
 
   it.each([
@@ -432,12 +456,16 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
         message,
       );
     });
-    expect(screen.getByRole("button", { name: "前往完成并确认相机标定 A" }).closest("details")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "前往完成并确认相机标定 A" }).closest("details"),
+    ).toBeNull();
     expect(screen.queryByText("离线计算：空闲")).toBeNull();
     expect(screen.queryByText("本阶段已用 4 秒") != undefined).toBe(status === "running");
   });
 
-  it.each([0, 2, 3])("shows VINS trial limits and gates step 4 with %i failed items", async (count) => {
+  it.each([
+    0, 2, 3,
+  ])("shows VINS trial limits and gates step 4 with %i failed items", async (count) => {
     const state = makeDeviceState();
     const blocked = count > 2;
     state.vins.latest_solve = {
@@ -459,7 +487,11 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
           limit: 2,
           grade: index < count ? "fail" : "pass",
           samples: [
-            { source: "后—左", value: index < count ? 3 : 2, grade: index < count ? "fail" : "pass" },
+            {
+              source: "后—左",
+              value: index < count ? 3 : 2,
+              grade: index < count ? "fail" : "pass",
+            },
           ],
         })),
       },
@@ -672,6 +704,35 @@ describe("SolverRuntimeBanner (native solvers only)", () => {
       "http://127.0.0.1:8858/api/calibration/runtime/check",
       expect.anything(),
     );
+  });
+
+  it("says a solver is not supported on this platform instead of asking to configure it", () => {
+    const error =
+      "当前平台（windows）暂不支持 VINS 求解：Kalibr 尚无该平台的原生构建，请在 macOS 或 Linux 上进行 VINS 求解";
+    const runtime: SolverRuntimeStatus = {
+      host_os: "windows",
+      host_arch: "amd64",
+      solvers: {
+        kalibr: { role: "kalibr", ready: false, supported: false, revision: "", error },
+      },
+    };
+
+    render(
+      <SolverRuntimeBanner
+        role="kalibr"
+        client={new CalibrationClient("http://127.0.0.1:8858")}
+        runtime={runtime}
+        onRefresh={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByText("暂不支持")).toBeTruthy();
+    expect(screen.queryByText("未就绪")).toBeNull();
+    expect(screen.getByText(error)).toBeTruthy();
+    expect(
+      screen.getByText(/当前平台（windows \/ amd64）暂无Kalibr \(VINS\)原生构建/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/配置完成后点击「重新检测」/)).toBeNull();
   });
 
   it("collapses MetricsTable by default and expands detailed rows on click", () => {

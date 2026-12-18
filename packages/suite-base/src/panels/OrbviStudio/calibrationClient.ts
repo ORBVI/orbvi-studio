@@ -66,6 +66,11 @@ export type SolverBackendStatus = {
   role: "fast" | "kalibr";
   /** Native tools configured and runnable on this host; there is no other backend. */
   ready: boolean;
+  /**
+   * False when this platform has no native build of the solver (VINS on Windows, FAST on an
+   * unlisted OS/CPU); `error` then says so. Missing on older calibration services.
+   */
+  supported?: boolean;
   revision?: string;
   warning?: string | null;
   /** What is missing and where to configure it (Chinese, from the calibration service). */

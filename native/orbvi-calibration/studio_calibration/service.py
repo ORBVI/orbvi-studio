@@ -26,11 +26,13 @@ from hscalib_core.vins_quality import evaluate as evaluate_vins
 
 from . import BUNDLE_ROOT, ENGINE_ROOT
 from .solver_runtime import (
+    FAST_NATIVE_TOOL_FLAGS,
     ROLE_BY_KIND,
     SolverRuntimeManager,
     fast_command_state,
     fast_native_manifest,
     fast_native_tool,
+    headless_environment,
     is_fast_native_command,
 )
 from .vins_board_install import DEFAULT_BOARD_VINS_DIR, load_vins_board_receipt, write_vins_to_board
@@ -87,7 +89,39 @@ def _resolve_relative_path(raw: str, base: Path) -> str:
     return str(resolved)
 
 
-def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dict:
+# Bare interpreter names in a fast_native.py command; the adapter is standard-library only, so the
+# service's own interpreter runs it on every OS (Windows has no python3, and its python may be a stub).
+GENERIC_PYTHON_NAMES = ("python", "python3", "python.exe", "python3.exe", "py")
+WINDOWS_TOOL_SUFFIXES = (".exe", ".cmd", ".bat")
+
+
+def _windows_tool_path(raw: str) -> str:
+    """``stage/bin/fast_calib`` names ``fast_calib.exe`` on Windows; keep the path when it exists as given."""
+    path = Path(raw)
+    if path.is_file() or path.suffix.lower() in WINDOWS_TOOL_SUFFIXES:
+        return raw
+    for suffix in WINDOWS_TOOL_SUFFIXES:
+        candidate = path.with_name(path.name + suffix)
+        if candidate.is_file():
+            return str(candidate)
+    return raw
+
+
+def _portable_fast_command(command: list, windows: bool) -> list:
+    if not is_fast_native_command(command):
+        return command
+    command = list(command)
+    if isinstance(command[0], str) and command[0].lower() in GENERIC_PYTHON_NAMES:
+        command[0] = sys.executable
+    if windows:
+        flags = (*FAST_NATIVE_TOOL_FLAGS.values(),)
+        for index in range(1, len(command)):
+            if command[index - 1] in flags and isinstance(command[index], str):
+                command[index] = _windows_tool_path(command[index])
+    return command
+
+
+def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path, *, windows: bool = os.name == "nt") -> dict:
     """Resolve relative script/config paths in tools.json and fill safe defaults."""
     tools = copy.deepcopy(raw_tools or {})
     sdk = tools.get("sdk")
@@ -127,7 +161,7 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
                             resolved_cmd.append(str((base / candidate).resolve()))
                             continue
                     resolved_cmd.append(token)
-                entry["command"] = resolved_cmd
+                entry["command"] = _portable_fast_command(resolved_cmd, windows)
 
     installation = tools.get("installation")
     if isinstance(installation, dict):
@@ -193,7 +227,8 @@ class StudioCalibrationService:
             return
         if worker_locked(self.store):
             return
-        env = os.environ.copy()
+        # Solvers run headless (Matplotlib Agg, Qt offscreen), as in the former runtime image.
+        env = headless_environment()
         env["PYTHONPATH"] = os.pathsep.join((str(ENGINE_ROOT), str(BUNDLE_ROOT)))
         with (self.data_root / "worker.log").open("ab") as log:
             self._worker_process = subprocess.Popen(
@@ -293,7 +328,8 @@ class StudioCalibrationService:
                     else:
                         merged[key] = copy.deepcopy(value)
                 raw_tools = merged
-            normalized = _normalize_tools_config(raw_tools, tools_base, self.data_root)
+            normalized = _normalize_tools_config(raw_tools, tools_base, self.data_root,
+                                                 windows=self.runtime.host_os == "windows")
             self._apply_bundled_fast_native(normalized)
             self._tools = normalized
             self._runtime_cache = None
@@ -712,6 +748,22 @@ class StudioCalibrationService:
             job = create_job(self.store, self._tools, payload, defer_preparation=True)
             return self._job_snapshot(job)
 
+    def _require_real_fast_result(self, b_id: str) -> None:
+        """Refuse to install a B result that a FAST contract stub produced (its reports carry "stub": true)."""
+        job = self.store.get(b_id)
+        ids = [b_id, *((job.get("request") or {}).get("parameters", {}).get("scene_job_ids") or [])]
+        for ident in ids:
+            output = self.store.directory(ident) / "output"
+            for count, path in enumerate(output.rglob("*.json") if output.is_dir() else ()):
+                if count >= 2000:
+                    break
+                try:
+                    stub = read_json(path).get("stub") is True
+                except (OSError, ValueError, AttributeError):
+                    continue
+                _require(not stub, "该 B 求解结果来自 FAST 桩程序（stub），不是真实标定，禁止写入设备；"
+                                   "请部署真实的 FAST-Calib2 工具后重新提取和求解")
+
     def prepare_b_installation(self, data: dict) -> dict:
         with self._lock:
             settings = self._tools.get("installation")
@@ -721,6 +773,7 @@ class StudioCalibrationService:
             port = data.get("port", 18088)
             _require(isinstance(host, str) and bool(host.strip()), "请提供 4VL 设备地址")
             _require(isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535, "设备端口无效")
+            self._require_real_fast_result(b_id)
             directory, receipt = prepare_install(self.store, settings, b_id, host.strip(), port)
             return {**receipt, "archive": str(directory), "state": "prepared"}
 
@@ -732,6 +785,8 @@ class StudioCalibrationService:
             ident = job_id(install_id)
             state = archive_status(settings, ident)
             _require(state["state"] == "prepared", f"当前安装包状态为 {state['state']}，不能重复执行写入")
+            receipt = read_json(archive_directory(settings, ident) / "receipt.json")
+            self._require_real_fast_result(job_id(receipt.get("b_job_id", "")))
             return launch_install(self.store, settings, ident)
 
     def get_installation_status(self, install_id: str) -> dict:

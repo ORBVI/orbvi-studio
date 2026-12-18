@@ -38,8 +38,17 @@ permissions:
   contents: write
 
 jobs:
+  # Native FAST tools for every installer target, built on that platform's runner.
+  fast-native:
+    uses: ./.github/workflows/fast-native.yml
+    with:
+      ref: ${{ github.event.inputs.branch }}
+
   prerelease:
+    needs: fast-native
     runs-on: macos-latest
+    env:
+      ORBVI_REQUIRE_FAST_STAGE: "1"
 
     steps:
       - name: Checkout code
@@ -106,6 +115,16 @@ jobs:
           VERSION_TYPE: ${{ github.event.inputs.version_type }}
           LAST_RC: ${{ env.last_rc }}
 
+      - name: Download native FAST stages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: fast-native-*
+          path: fast-native
+          merge-multiple: true
+
+      - name: Unpack native FAST stages
+        run: bash .github/workflows/scripts/unpack-fast-native.sh fast-native
+
       - name: Build prod files
         run: |
           yarn run desktop:build:prod
@@ -139,7 +158,8 @@ jobs:
             dist/lichtblick-${{ env.version }}-linux-x64.tar.gz
             dist/lichtblick-${{ env.version }}-linux-arm64.deb
             dist/lichtblick-${{ env.version }}-linux-arm64.tar.gz
-            dist/lichtblick-${{ env.version }}-mac-universal.dmg
+            dist/lichtblick-${{ env.version }}-mac-x64.dmg
+            dist/lichtblick-${{ env.version }}-mac-arm64.dmg
             dist/lichtblick-${{ env.version }}-win.exe
             dist/lichtblick-web.tar.gz
             dist/latest-linux.yml

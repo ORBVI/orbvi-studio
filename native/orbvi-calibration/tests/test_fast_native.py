@@ -370,10 +370,11 @@ class FastNativeRuntimeTest(unittest.TestCase):
             self.assertEqual(set(status), {"host_os", "host_arch", "solvers"})
             fast = status["solvers"]["fast"]
             self.assertEqual((fast["ready"], fast["revision"], fast["error"]), (True, "fast-rosfree-test", None))
-            self.assertEqual(set(fast), {"role", "ready", "revision", "warning", "error"})
+            self.assertEqual(set(fast), {"role", "ready", "supported", "revision", "warning", "error"})
+            self.assertTrue(fast["supported"])
             kalibr = status["solvers"]["kalibr"]
             self.assertFalse(kalibr["ready"])
-            self.assertIn("安装包暂未内置 Kalibr", kalibr["error"])
+            self.assertIn("暂不支持 VINS 求解" if host_os == "windows" else "安装包暂未内置 Kalibr", kalibr["error"])
 
     def test_stub_manifest_surfaces_warning(self) -> None:
         stage_fast_native.write_manifest(self.bin_dir.parent, {}, revision="stub", stub=True, libraries=[])
@@ -440,7 +441,55 @@ class FastNativeRuntimeTest(unittest.TestCase):
         fast = SolverRuntimeManager(self.root / "data", host_os="linux", host_arch="arm64").check(self.tools())
         self.assertFalse(fast["solvers"]["fast"]["ready"])
         (self.bin_dir / "fast_calib").write_bytes(mach_x64)
-        self.assertEqual(fast_command_state(command, "darwin", "arm64"), (True, None))  # Rosetta
+        with patch.object(solver_runtime, "probe_tool", return_value=None):  # a header, not a program
+            self.assertEqual(fast_command_state(command, "darwin", "arm64"), (True, None))  # Rosetta
+
+    def test_executable_format_must_match_the_host(self) -> None:
+        elf_arm = b"\x7fELF" + b"\0" * 14 + (0xB7).to_bytes(2, "little")
+        command = self.tools()["tools"]["extract_b"]["command"]
+        (self.bin_dir / "fast_calib").write_bytes(elf_arm)
+        ready, issue = fast_command_state(command, "darwin", "arm64")
+        self.assertFalse(ready)
+        self.assertIn("不是本机可运行的 Mach-O 可执行文件（检测到 ELF）", issue)
+        (self.bin_dir / "fast_calib").write_bytes(minimal_pe([], machine=0xAA64))
+        ready, issue = fast_command_state(command, "linux", "arm64")
+        self.assertFalse(ready)
+        self.assertIn("不是本机可运行的 ELF 可执行文件（检测到 PE (Windows)）", issue)
+        (self.bin_dir / "fast_calib").write_bytes(b"\0" * 64)
+        ready, issue = fast_command_state(command, "linux", "arm64")
+        self.assertIn("检测到 未知格式", issue)
+
+    def test_tool_that_cannot_load_its_libraries_is_not_ready(self) -> None:
+        calls = self.root / "calls"
+        (self.bin_dir / "fast_calib").write_text(
+            "#!/bin/sh\necho x >> " + str(calls) + "\n"
+            "echo 'fast_calib: error while loading shared libraries: libpcl_common.so.1.14: "
+            "cannot open shared object file: No such file or directory' >&2\nexit 127\n", encoding="utf-8")
+        command = self.tools()["tools"]["extract_b"]["command"]
+        for _ in range(2):
+            ready, issue = fast_command_state(command, "linux", "amd64")
+            self.assertFalse(ready)
+            self.assertIn("fast_calib 无法启动", issue)
+            self.assertIn("libpcl_common.so.1.14", issue)
+        self.assertEqual(calls.read_text().count("x"), 1)  # cached per file and modification time
+        # An ordinary non-zero exit (usage error) means the program started.
+        self.assertIsNone(solver_runtime._loader_failure(2, "usage: fast_calib --params <params.json>"))
+        self.assertIsNone(solver_runtime._loader_failure(-6, "terminate called after throwing an instance"))
+        self.assertIn("找不到所需的 DLL", solver_runtime._loader_failure(-1073741515, ""))
+        self.assertIn("0xC000007B", solver_runtime._loader_failure(0xC000007B, ""))
+        self.assertIn("Library not loaded", solver_runtime._loader_failure(-6, "dyld[1]: Library not loaded: @rpath/x"))
+
+    def test_platforms_without_a_native_build_are_reported_as_unsupported(self) -> None:
+        status = SolverRuntimeManager(self.root / "d", host_os="linux", host_arch="riscv64").check({})
+        fast = status["solvers"]["fast"]
+        self.assertEqual((fast["ready"], fast["supported"]), (False, False))
+        self.assertIn("暂无 FAST-Calib2 原生构建", fast["error"])
+        kalibr = SolverRuntimeManager(self.root / "d", host_os="windows", host_arch="amd64").check({})["solvers"]["kalibr"]
+        self.assertEqual((kalibr["ready"], kalibr["supported"]), (False, False))
+        self.assertIn("暂不支持 VINS 求解", kalibr["error"])
+        for host_os in ("darwin", "linux"):
+            kalibr = SolverRuntimeManager(self.root / "d", host_os=host_os, host_arch="arm64").check({})["solvers"]["kalibr"]
+            self.assertEqual((kalibr["ready"], kalibr["supported"]), (False, True))
 
     def test_service_wires_staged_tools_and_refuses_jobs_without_them(self) -> None:
         config = self.root / "config.json"
@@ -497,7 +546,11 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.prefix = self.root / "kalibr" / "lib" / "site-packages"
-        self.prefix.mkdir(parents=True)
+        # Importable stand-ins for the Kalibr modules kalibr_native._prepare_kalibr loads.
+        for name, body in (("sm/__init__.py", ""), ("kalibr_common/__init__.py", ""),
+                           ("kalibr_common/TargetExtractor.py", "def extractCornersFromDataset(*a, **k):\n    pass\n")):
+            (self.prefix / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.prefix / name).write_text(body, encoding="utf-8")
         env = patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
@@ -525,6 +578,14 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
     def test_configured_kalibr_is_ready(self) -> None:
         kalibr = self.check(self.tools())
         self.assertEqual((kalibr["ready"], kalibr["revision"], kalibr["error"]), (True, "kalibr-rosfree-test", None))
+
+    def test_kalibr_that_cannot_be_imported_is_not_ready(self) -> None:
+        broken = self.root / "broken-site-packages"
+        broken.mkdir()
+        ready, issue = kalibr_command_state(self.command("export", prefix=broken), "darwin", "arm64", "export_vins")
+        self.assertFalse(ready)
+        self.assertIn("Kalibr 环境无法加载", issue)
+        self.assertIn("ModuleNotFoundError", issue)
 
     def test_unconfigured_kalibr_is_not_ready_with_a_hint(self) -> None:
         kalibr = self.check({"tools": {}})

@@ -40,10 +40,23 @@ See `config/tools.example.json` for the native tool configuration template (`sdk
 
 Station B (FAST-Calib2) and VINS (Kalibr) run only as native host tools from the engine submodule;
 there is no other solver backend. `studio_calibration/solver_runtime.py` checks each configured
-command. A solver whose tools are missing, unconfigured or built for another CPU architecture is
-reported as not ready (`/api/calibration/runtime/check`, `/api/calibration/status`) with a message
-naming what is missing and where to configure it, and its jobs are refused when they are submitted.
-Station A (TSCM) is unaffected.
+command: the tools exist, are executables of the host's format (Mach-O / ELF / PE) and CPU, and
+start once (`--help` for FAST, importing Kalibr for VINS) so a missing shared library or DLL shows up
+before a job runs. Probe results are cached per file size and modification time. A solver that fails
+any check is reported as not ready (`/api/calibration/runtime/check`, `/api/calibration/status`)
+with a message naming what is missing and where to configure it, and its jobs are refused when they
+are submitted. Station A (TSCM) is unaffected. Native tools and the worker run with
+`MPLBACKEND=Agg` and `QT_QPA_PLATFORM=offscreen`.
+
+| Platform | Station B (FAST) | VINS (Kalibr) |
+| --- | --- | --- |
+| macOS arm64 / x64 | bundled (per-architecture installers) | configure a native Kalibr build |
+| Linux x64 / arm64 | bundled, needs glibc 2.39+ (Ubuntu 24.04 or newer) | configure a native Kalibr build |
+| Windows x64 / arm64 | bundled (x64 build; Arm runs it emulated) | not supported yet |
+
+On platforms without a native build the solver is reported with `"supported": false` and the UI
+says the step is not available on this platform. The Windows service cannot start yet: the engine's
+job worker uses `fcntl` and process groups (`os.killpg`), which Windows lacks.
 
 ## Native FAST (Station B)
 
@@ -68,40 +81,57 @@ by name in `--bin-dir`; explicit paths win. Outputs are `cam<N>/<run>/report.jso
   A `fast_native.py` command in `tools.json` takes precedence (see `config/tools.example.json`); any
   other `extract_b` / `solve_b` command is replaced by the staged tools, or reported as not ready
   when nothing is staged. Relative tool paths and `--bin-dir` resolve against the tools file first,
-  then this directory. On Windows use `python` in place of `python3`.
-- If a tool is missing, is not executable, or is built for another CPU architecture, station B is
-  not ready and the UI shows the reason.
+  then this directory. A generic interpreter name (`python3`, `python`) in a `fast_native.py`
+  command runs as the service's own Python, so `config/tools.example.json` works unchanged on
+  Windows; there, tool paths without a suffix also match `.exe` / `.cmd` / `.bat`.
+- If a tool is missing, is not an executable of this host's format and CPU, or cannot start, station
+  B is not ready and the UI shows the reason.
 - `stage/fast-native.json` (written by the staging script) supplies the revision shown in the UI
   and marks stub builds, which the UI flags as not a real calibration.
 
 ### Staging and packaging
 
 `scripts/stage_fast_native.py` copies the tools into `stage/bin`, bundles their shared libraries
-and writes `stage/fast-native.json`. `electron-builder` ships `stage/**` as
-`Resources/orbvi-calibration/stage`.
+and writes `stage/fast-native.json`. Each run first removes what the previous run staged (`stage/bin`,
+the libraries listed in the old manifest, the manifest), so no stub or stale binary survives. Real
+binaries are then verified by `scripts/check_fast_stage.py` (format, CPU, no build-machine paths in
+`LC_RPATH` / `RUNPATH` / library references) and started once with `--help`.
+
+Release installers are built per platform and CPU. `.github/workflows/fast-native.yml` builds FAST
+from the engine submodule on a runner of each target (mac-arm64, mac-x64, linux-x64, linux-arm64,
+win-x64) and stages it with `--target <target>` into `stage-dist/<target>`; the release, prerelease
+and pre-build workflows unpack all of them, and `electron-builder` ships `stage-dist/${os}-${arch}`
+as `Resources/orbvi-calibration/stage` (win-arm64 reuses win-x64). Without `stage-dist`, a local
+build ships `stage/`. `afterPack` runs `check_fast_stage.py` on the packed stage of every target;
+`ORBVI_REQUIRE_FAST_STAGE=1` (set by the release workflows) also fails when a target has none.
+Packaging fails when the engine submodule is not initialised.
 
 ```bash
-# macOS: dylibs (PCL / Ceres / OpenCV / Boost / glog …) go to stage/lib and are rewritten to @loader_path, then ad-hoc signed
+# macOS: dylibs (PCL / Ceres / OpenCV / Boost / glog …) go to stage/lib and are rewritten to @loader_path,
+# absolute LC_RPATH entries are deleted, then everything is ad-hoc signed
 python3 scripts/stage_fast_native.py --from ~/src/FAST-Calib2/install --revision fast-calib2@<sha> \
   --search-dir /opt/homebrew/lib
 ```
 
 ```bash
-# Windows (vcpkg or conda): PE imports are walked recursively and DLLs are copied next to the .exe files
+# Windows (vcpkg or conda): PE imports are walked recursively and DLLs are copied next to the .exe files,
+# searching <from>, <from>\bin and --search-dir; the MSVC runtime (vcruntime / msvcp / vcomp / concrt)
+# is always bundled, from --search-dir, %VCToolsRedistDir% or System32
 python scripts\stage_fast_native.py --from C:\src\FAST-Calib2\install --revision fast-calib2@<sha> --search-dir C:\vcpkg\installed\x64-windows\bin
 ```
 
 ```bash
-# Linux: .deb builds should depend on the distro's libpcl / libopencv / libceres; for a self-contained tar.gz:
+# Linux (needs patchelf): release builds bundle the libraries; without --bundle-libs RUNPATH is removed
+# and the distro must provide libpcl / libopencv / libceres
 python3 scripts/stage_fast_native.py --from /opt/fast --revision fast-calib2@<sha> --bundle-libs
 ```
 
-On Linux, `--bundle-libs` copies the non-glibc libraries reported by `ldd` into `stage/lib`. If
-`patchelf` is installed, it also sets `RPATH=$ORIGIN/../lib`. Either way, `fast_native.py` puts
-`stage/lib` on `LD_LIBRARY_PATH` (`PATH` on Windows, `DYLD_FALLBACK_LIBRARY_PATH` on macOS dev builds).
-The tools are single-arch. A universal macOS build carries the build host's slice
-(`mac.x64ArchFiles` allows this); on Macs that cannot run that slice, station B reports the
-architecture mismatch and is not ready.
+On Linux, `--bundle-libs` copies the non-glibc libraries reported by `ldd` into `stage/lib`, sets
+`RUNPATH=$ORIGIN/../lib` (`$ORIGIN` for the libraries) and checks with `ldd` that every non-system
+library now resolves inside `stage/lib`. glibc itself is not bundled, so tools built on Ubuntu 24.04
+need glibc 2.39 or newer on the target. `fast_native.py` also puts `stage/lib` on `LD_LIBRARY_PATH`
+(`PATH` on Windows, `DYLD_FALLBACK_LIBRARY_PATH` on macOS dev builds). The tools are single-arch,
+which is why macOS ships one installer per CPU instead of a universal app.
 
 ### Contract stubs
 
@@ -109,9 +139,13 @@ Before real ROS-free binaries exist, `python3 scripts/stage_fast_native.py --stu
 for `scripts/fast_stub.py`. They write fixed, schema-valid reports and return the contract's exit
 codes, which lets you exercise the UI flow, but their output is not a calibration. Failure injection:
 `FAST_STUB_FAIL_CAMERAS=cam1`, `FAST_STUB_SOLVE_EXIT=6`, `FAST_STUB_VISUALIZE_EXIT=1`. Packaging
-refuses a stub stage unless `ORBVI_ALLOW_FAST_STUB=1` is set.
+refuses a stub stage unless `ORBVI_ALLOW_FAST_STUB=1` is set. Station B results produced by stubs
+(their reports carry `"stub": true`) are never written to a device: preparing or launching the SDK
+installation refuses them.
 
-Tests: `cd native/orbvi-calibration && python3 -m pytest tests engine/tests` (the native FAST and Kalibr paths are covered in `tests/test_fast_native.py`; `engine/tests` is the shared engine suite).
+Tests: `cd native/orbvi-calibration && python3 -m pytest tests engine/tests` (native FAST and Kalibr
+readiness are in `tests/test_fast_native.py`, packaging and service safety in
+`tests/test_native_packaging.py`; `engine/tests` is the shared engine suite).
 
 ## Native Kalibr (VINS)
 
@@ -128,8 +162,9 @@ install (see the engine README, "VINS runtime"):
 
 The service checks that the interpreter exists and matches the host architecture, that the script
 is the engine's own `kalibr_native.py`, that the `--kalibr-prefix` directory exists, that `--mode`
-matches the step, and that Kalibr's CLI scripts are present (`engine/algorithms/kalibr/...`, or the
-directory named by `KALIBR_SCRIPTS`). Relative `--kalibr-prefix` paths resolve like `--bin-dir`.
+matches the step, that Kalibr's CLI scripts are present (`engine/algorithms/kalibr/...`, or the
+directory named by `KALIBR_SCRIPTS`), and that the interpreter can import Kalibr from the prefix.
+Relative `--kalibr-prefix` paths resolve like `--bin-dir`. VINS is not supported on Windows.
 The installer does not bundle a Kalibr build yet, so VINS solving reports not ready until one is
 configured. The default IMU noise model is `engine/config/vins/icm42688.yaml`.
 
@@ -139,4 +174,5 @@ and `opencv@4`. Staging relocated 188 dylibs, and the stage is about 290 MB.
 The end-to-end run used synthetic SDK-format exports, not a real device capture. Each of the 3
 stops went through `fast_native.py` extract and solve and was accepted by hscalib `collect`.
 `T_cam0_lidar` is within 0.16° / 1.0 mm of ground truth. `rig_calib` exits 6 there, because 3 stops
-are below the 12-scene gate. Windows and Linux builds of the tools are not yet verified.
+are below the 12-scene gate. The Windows, Linux and Intel macOS builds in `fast-native.yml` have not
+been run yet.
