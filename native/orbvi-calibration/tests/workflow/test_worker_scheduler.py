@@ -1,4 +1,3 @@
-import fcntl
 import os
 import signal
 import subprocess
@@ -11,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from calibration_workflow import worker
+from calibration_workflow.portable import WINDOWS, try_lock
 from calibration_workflow.store import Store, sha256
 
 
@@ -68,8 +68,7 @@ def test_compute_runs_alongside_capture_and_stays_serial(monkeypatch, tmp_path):
         assert not started[next_compute].wait(.3)
         assert store.get(next_compute)["status"] == "queued"
         with (store.root / "worker.lock").open("a") as competing_lock:
-            with pytest.raises(BlockingIOError):
-                fcntl.flock(competing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert not try_lock(competing_lock)
         released[compute].set()
         assert started[next_compute].wait(2)
         assert not released[capture].is_set()
@@ -135,6 +134,7 @@ def wait_until(predicate, timeout=4):
     return False
 
 
+@pytest.mark.skipif(WINDOWS, reason="signals the worker and cleans up its solver children by POSIX process group")
 @pytest.mark.parametrize("shutdown", ["terminate", "kill"])
 def test_real_children_hold_worker_lock_and_stop_or_recover(tmp_path, shutdown):
     store = Store(tmp_path / "data")
@@ -166,8 +166,7 @@ def test_real_children_hold_worker_lock_and_stop_or_recover(tmp_path, shutdown):
             process.kill()
             process.wait(timeout=3)
             with (store.root / "worker.lock").open("a") as lock:
-                with pytest.raises(BlockingIOError):
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert not try_lock(lock)
             # A replacement cannot recover the queue while orphan children write.
             replacement = subprocess.run(command + ["--once"], cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=3)
             assert replacement.returncode != 0
@@ -190,11 +189,7 @@ def test_real_children_hold_worker_lock_and_stop_or_recover(tmp_path, shutdown):
                     pass
     def lock_released():
         with (store.root / "worker.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except BlockingIOError:
-                return False
+            return try_lock(lock)
     assert wait_until(lock_released)
     if shutdown == "kill":
         recovered = subprocess.run(command + ["--once"], cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=3)

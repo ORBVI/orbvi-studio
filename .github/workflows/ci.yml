@@ -12,8 +12,9 @@ jobs:
   calibration:
     name: calibration (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows: calibration_workflow.worker / store import fcntl and use os.killpg, so the service cannot
-    # start there yet. Reported, not blocking, until hscalib-engine supports Windows.
+    # Windows: the workflow locks and stops solvers through calibration_workflow.portable; VINS (Kalibr)
+    # and the worker's process-group shutdown are POSIX-only and their tests are skipped there.
+    # Reported, not blocking, until the Windows service is verified on a device.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false

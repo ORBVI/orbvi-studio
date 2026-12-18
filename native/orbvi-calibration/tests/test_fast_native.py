@@ -3,6 +3,7 @@
 
 import json
 import os
+import platform
 import shutil
 import struct
 import subprocess
@@ -549,7 +550,14 @@ class FastNativeRuntimeTest(unittest.TestCase):
                 self.assertTrue(svc.runtime_check(force=True)["solvers"]["fast"]["ready"])
 
 
+HOST_OS = solver_runtime.normalize_os()
+HOST_ARCH = solver_runtime.normalize_arch(platform.machine())
+
+
+@unittest.skipIf(HOST_OS == "windows", "VINS (Kalibr) is not supported on Windows")
 class KalibrNativeRuntimeTest(unittest.TestCase):
+    """Uses sys.executable as the Kalibr Python, so the checks run against this host."""
+
     def setUp(self) -> None:
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -576,7 +584,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
         return {"tools": {kind: {"command": self.command(mode, **kwargs), "revision": "kalibr-rosfree-test"}
                           for kind, mode in (("export_vins", "export"), ("solve_vins", "solve"))}}
 
-    def check(self, tools: dict, host_os: str = "darwin", host_arch: str = "arm64") -> dict:
+    def check(self, tools: dict, host_os: str = HOST_OS, host_arch: str = HOST_ARCH) -> dict:
         return SolverRuntimeManager(self.root / "data", host_os=host_os, host_arch=host_arch).check(tools)["solvers"]["kalibr"]
 
     def test_kalibr_job_runner_engine_entry_and_default_parameters_ship(self) -> None:
@@ -591,7 +599,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
     def test_kalibr_that_cannot_be_imported_is_not_ready(self) -> None:
         broken = self.root / "broken-site-packages"
         broken.mkdir()
-        ready, issue = kalibr_command_state(self.command("export", prefix=broken), "darwin", "arm64", "export_vins")
+        ready, issue = kalibr_command_state(self.command("export", prefix=broken), HOST_OS, HOST_ARCH, "export_vins")
         self.assertFalse(ready)
         self.assertIn("Kalibr 环境无法加载", issue)
         self.assertIn("ModuleNotFoundError", issue)
@@ -621,14 +629,14 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
         }
         for expected, command in cases.items():
             with self.subTest(expected=expected):
-                ready, issue = kalibr_command_state(command, "darwin", "arm64", "export_vins")
+                ready, issue = kalibr_command_state(command, HOST_OS, HOST_ARCH, "export_vins")
                 self.assertFalse(ready)
                 self.assertIn(expected, issue)
         ready, issue = kalibr_command_state(self.command("export", python=str(x64_python)), "linux", "arm64", "export_vins")
         self.assertFalse(ready)
         self.assertIn("架构 (amd64) 与本机 (arm64) 不兼容", issue)
         os.environ["KALIBR_SCRIPTS"] = str(self.root)
-        ready, issue = kalibr_command_state(self.command("export"), "darwin", "arm64", "export_vins")
+        ready, issue = kalibr_command_state(self.command("export"), HOST_OS, HOST_ARCH, "export_vins")
         self.assertFalse(ready)
         self.assertIn("KALIBR_SCRIPTS", issue)
 
@@ -641,7 +649,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
         config = self.root / "config.json"
         config.write_text(json.dumps({"tools_file": str(tools_file)}), encoding="utf-8")
         with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
-            svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="darwin", host_arch="arm64")
+            svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os=HOST_OS, host_arch=HOST_ARCH)
         command = svc._tools["tools"]["export_vins"]["command"]
         self.assertEqual(command[1], str(solver_runtime.KALIBR_JOB_SCRIPT_PATH.resolve()))
         self.assertEqual(command[3], str(self.prefix.resolve()))
@@ -650,7 +658,7 @@ class KalibrNativeRuntimeTest(unittest.TestCase):
 
         tools_file.write_text("{}", encoding="utf-8")
         with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
-            svc = StudioCalibrationService(self.root / "svc2", config, auto_worker=False, host_os="darwin", host_arch="arm64")
+            svc = StudioCalibrationService(self.root / "svc2", config, auto_worker=False, host_os=HOST_OS, host_arch=HOST_ARCH)
         with self.assertRaisesRegex(ValueError, "安装包暂未内置 Kalibr"):
             svc.start_export_vins({"sn": "SN", "capture_job_id": "x"})
         self.assertFalse(svc.status()["tools"]["export_vins"]["available"])
