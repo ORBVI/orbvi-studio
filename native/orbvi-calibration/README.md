@@ -177,7 +177,8 @@ directory named by `KALIBR_SCRIPTS`), and that the interpreter can import Kalibr
 Relative `--kalibr-prefix` paths resolve like `--bin-dir`. VINS is not supported on Windows.
 The installer does not bundle a Kalibr build yet, so VINS solving reports not ready until one is
 configured. The Kalibr parameters of each 4VL direction (camera topics and models, board, ICM-42688 IMU
-noise at 200 Hz, whole bag, time-offset padding 0.08 s, 30 iterations) are `config/vins-solve-4vl.json`
+noise at 200 Hz, whole bag, camera views in bag order so a rerun gives the same result,
+time-offset padding 0.08 s, 30 iterations) are `config/vins-solve-4vl.json`
 (`tools.vins.solve_parameters` overrides the file; a `solve_vins` request may pass `solve_parameters`).
 Every solve records the set it used in `kalibr-results.json` and `vins-report.json`.
 
