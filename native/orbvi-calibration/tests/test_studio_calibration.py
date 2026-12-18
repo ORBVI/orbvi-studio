@@ -7,7 +7,6 @@ import json
 import subprocess
 import sys
 import threading
-import time
 import unittest
 from functools import partial
 from http.server import ThreadingHTTPServer
@@ -29,7 +28,7 @@ from hscalib_core.progress import PhaseProgress
 from hscalib_core.vins_bag import BagIndex, IMU
 from hscalib_core.vins_quality import RULES, evaluate
 from hscalib_core.vins_solve import commands
-from hscalib_core.vins_task import run_container
+from hscalib_core.vins_task import run_container as run_vins_step  # engine name for the native VINS step
 from studio_calibration.server import CalibrationHandler, CalibrationServer
 from studio_calibration.service import StudioCalibrationService
 from studio_calibration.vins_board_install import VINS_FILES, default_ssh_call, write_vins_to_board
@@ -123,7 +122,8 @@ class StudioCalibrationTest(unittest.TestCase):
                       parameters=dict(pair_id=0, timing=dict(clock='sensor', correction='none'))))
         store.finish(capture, 'succeeded', dict(capture_complete=True, artifacts=artifacts,
                      report=dict(image_timestamp_domain='realtime')))
-        with patch('hscalib_core.vins.tool_snapshot', return_value={}):
+        with patch('hscalib_core.vins.tool_snapshot', return_value={}), \
+             patch.object(self.service.runtime, 'tool_state', return_value=(True, None)):
             job = self.service.start_export_vins(dict(sn='test', capture_job_id=capture))
         self.assertEqual(job['parameters']['timing'], dict(clock='realtime', correction='none'))
         self.assertEqual(store.get(capture)['request']['parameters']['timing']['clock'], 'sensor')
@@ -146,7 +146,7 @@ class StudioCalibrationTest(unittest.TestCase):
 
     def test_vins_time_padding_only_changes_imu_optimization(self) -> None:
         for pair in range(4):
-            steps = dict(commands(self.root / f'{pair}.bag', self.root / 'imu.yaml', 30))
+            steps = dict(commands(['kalibr'], self.root / f'{pair}.bag', self.root / 'imu.yaml', 30))
             self.assertNotIn('--timeoffset-padding', steps['camera'])
             imu = steps['imucam']
             self.assertAlmostEqual(float(imu[imu.index('--timeoffset-padding') + 1]), 0.08)
@@ -161,7 +161,7 @@ class StudioCalibrationTest(unittest.TestCase):
         request = {'tool': {'runner': {'command': ['kalibr']}}}
         with patch('hscalib_core.vins_task.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'kalibr')):
             with self.assertRaisesRegex(RuntimeError, '前—右.*0.bag.*时间偏移.*0-imucam.log'):
-                run_container(request, self.root, progress, 'solve')
+                run_vins_step(request, self.root, progress, 'solve')
 
     def test_status_and_config_roundtrip(self) -> None:
         status, headers, raw = self._get("/api/calibration/status")
@@ -274,7 +274,7 @@ class StudioCalibrationTest(unittest.TestCase):
             job_dir,
             job_id,
             "ORBVI4VL000001",
-            "192.168.101.127",
+            "192.0.2.10",
             ssh_call=fake_ssh,
         )
         self.assertTrue(receipt["readback_verified"])
@@ -289,7 +289,7 @@ class StudioCalibrationTest(unittest.TestCase):
         self.assertLess(script.index("sudo -n mv"), script.index("sudo -n sha256sum --"))
         self.assertEqual(script.count('sudo -n tee'), 9)
         with self.assertRaisesRegex(ValueError, '回读校验失败'):
-            write_vins_to_board(job_dir, job_id, "ORBVI4VL000001", "192.168.101.127",
+            write_vins_to_board(job_dir, job_id, "ORBVI4VL000001", "192.0.2.10",
                                 ssh_call=lambda *args, **kwargs: "")
 
         with self.assertRaises(ValueError):
@@ -297,7 +297,7 @@ class StudioCalibrationTest(unittest.TestCase):
                 job_dir,
                 job_id,
                 "ORBVI4VL000001",
-                "192.168.101.127",
+                "192.0.2.10",
                 board_dir="/var/lib/board-calib/../etc",
                 ssh_call=fake_ssh,
             )
@@ -441,120 +441,48 @@ class StudioCalibrationTest(unittest.TestCase):
         write_board.assert_called_once()
         self.assertEqual(self._get(export + '/vins-report.json')[0], 200)
 
-    def test_automatic_solver_policy_and_offline_only_import(self) -> None:
-        # Verify online pull endpoint does NOT exist (offline import only)
-        with self.assertRaises(HTTPError) as ctx:
-            self._post("/api/calibration/runtime/pull", {"image": "example:latest"})
-        self.assertEqual(ctx.exception.code, 404)
-
-        # 1. Linux prefers native commands automatically when configured and present
-        native_bin = self.root / "fake_native_solver.sh"
-        native_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        native_bin.chmod(0o755)
-        linux_svc = StudioCalibrationService(
-            self.root / "linux-data",
-            self.root / "linux-config.json",
-            auto_worker=False,
-            host_os="linux",
-            host_arch="x86_64",
-        )
-        linux_svc.update_config(
-            {
-                "tools_inline": {
-                    "tools": {
-                        "extract_b": {"command": [str(native_bin)], "revision": "native-fast-ext"},
-                        "solve_b": {"command": [str(native_bin)], "revision": "native-fast-solve"},
-                        "export_vins": {"command": [str(native_bin)], "revision": "native-vins-exp"},
-                        "solve_vins": {"command": [str(native_bin)], "revision": "native-vins-solve"},
-                    }
-                }
-            }
-        )
-        linux_rt = linux_svc.runtime_check(force=True)
-        self.assertEqual(linux_rt["policy"], "linux_native_first")
-        self.assertTrue(linux_rt["offline_import_only"])
-        self.assertFalse(linux_rt["docker_needed"])
-        self.assertEqual(linux_rt["solvers"]["fast"]["backend"], "native")
-        self.assertTrue(linux_rt["solvers"]["fast"]["ready"])
-        self.assertEqual(linux_rt["solvers"]["kalibr"]["backend"], "native")
-        self.assertTrue(linux_rt["solvers"]["kalibr"]["ready"])
-
-        # 2. macOS / Windows always use local Docker and support offline archive import
-        mac_svc = StudioCalibrationService(
-            self.root / "mac-data",
-            self.root / "mac-config.json",
-            auto_worker=False,
-            host_os="darwin",
-            host_arch="arm64",
-        )
-        archive = self.root / "orbvi-fast-arm64.tar.gz"
-        archive.write_bytes(b"fake-tar-payload")
-        fake_img_id = "sha256:" + "a" * 64
-
-        def fake_subprocess_run(cmd, *args, **kwargs):
-            joined = " ".join(str(c) for c in cmd)
-            if "info --format" in joined:
-                return subprocess.CompletedProcess(
-                    cmd,
-                    0,
-                    stdout=json.dumps({"ServerVersion": "27.1.0", "Architecture": "aarch64", "MemTotal": 12 * 1024**3}),
-                    stderr="",
-                )
-            if "load -i" in joined:
-                return subprocess.CompletedProcess(cmd, 0, stdout="Loaded image: orbvi/fast-calib2:v1.2\n", stderr="")
-            if "image inspect" in joined:
-                return subprocess.CompletedProcess(
-                    cmd,
-                    0,
-                    stdout=json.dumps(
-                        [
-                            {
-                                "Id": fake_img_id,
-                                "RepoTags": ["orbvi/fast-calib2:v1.2"],
-                                "Architecture": "arm64",
-                                "Size": 1_500_000_000,
-                                "Created": "2026-12-10T00:00:00Z",
-                                "Config": {"Labels": {}},
-                            }
-                        ]
-                    ),
-                    stderr="",
-                )
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        with (
-            patch("studio_calibration.docker_runtime.find_docker_executable", return_value="/usr/local/bin/docker"),
-            patch("studio_calibration.docker_runtime.subprocess.run", side_effect=fake_subprocess_run),
+    def test_solvers_are_native_only(self) -> None:
+        # No image import or online pull endpoints: solvers only run as native tools.
+        for path, body in (
+            ("/api/calibration/runtime/pull", {"image": "example:latest"}),
+            ("/api/calibration/runtime/import-image", {"archive_path": "/tmp/x.tar", "target": "fast"}),
         ):
-            before = mac_svc.runtime_check(force=True)
-            # FAST prefers native everywhere; with no native tools staged it falls back to Docker.
-            self.assertEqual(before["policy"], "native_first")
-            self.assertEqual(before["solvers"]["fast"]["backend"], "docker")
-            self.assertTrue(before["docker_needed"])
-            self.assertFalse(before["solvers"]["fast"]["ready"])
+            with self.subTest(path=path), self.assertRaises(HTTPError) as ctx:
+                self._post(path, body)
+            self.assertEqual(ctx.exception.code, 404)
+            ctx.exception.close()
+        with self.assertRaises(HTTPError) as ctx:
+            self._get("/api/calibration/runtime/import-jobs/abc")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
 
-            import_job = mac_svc.import_offline_image({"archive_path": str(archive), "target": "fast"})
-            deadline = time.time() + 5.0
-            while import_job["status"] == "running" and time.time() < deadline:
-                time.sleep(0.05)
-                import_job = mac_svc.get_import_job(import_job["id"])
+        status, _, raw = self._get("/api/calibration/runtime/check")
+        self.assertEqual(status, 200)
+        runtime = json.loads(raw.decode("utf-8"))
+        self.assertEqual(set(runtime), {"host_os", "host_arch", "solvers"})
+        fast, kalibr = runtime["solvers"]["fast"], runtime["solvers"]["kalibr"]
+        self.assertFalse(fast["ready"])
+        self.assertIn("scripts/stage_fast_native.py", fast["error"])
+        self.assertFalse(kalibr["ready"])
+        self.assertIn("安装包暂未内置 Kalibr", kalibr["error"])
 
-            self.assertEqual(import_job["status"], "succeeded", import_job.get("error"))
-            self.assertEqual(import_job["bound_roles"], ["fast"])
+        # Jobs are refused up front with the same message instead of failing in the worker.
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/api/calibration/vins/solve", {"sn": "test", "export_job_ids": []})
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertIn("安装包暂未内置 Kalibr", json.loads(ctx.exception.read().decode("utf-8"))["error"])
+        ctx.exception.close()
 
-            after = mac_svc.runtime_check(force=True)
-            self.assertTrue(after["solvers"]["fast"]["ready"])
-            self.assertEqual(after["solvers"]["fast"]["image"]["id"], fake_img_id)
-            self.assertFalse(after["solvers"]["fast"]["arch_mismatch"])
-            # Persisted in config and wired to fast_container.py automatically
-            self.assertIn("--image", mac_svc._tools["tools"]["solve_b"]["command"])
-            self.assertIn(fake_img_id, mac_svc._tools["tools"]["solve_b"]["command"])
-
-        # Reject invalid archive extension
-        bad_file = self.root / "not-an-archive.txt"
-        bad_file.write_text("hello", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            mac_svc.import_offline_image({"archive_path": str(bad_file), "target": "fast"})
+        # A configuration that still names a removed runner script is reported, not run.
+        legacy = self.root / "legacy-tools.json"
+        legacy.write_text(json.dumps({"tools": {
+            kind: {"command": [sys.executable, "engine/scripts/removed_runner.py", "--mode", mode]}
+            for kind, mode in (("extract_b", "extract"), ("solve_b", "solve"), ("export_vins", "export"), ("solve_vins", "solve"))
+        }}), encoding="utf-8")
+        self.service.update_config({"tools_file": str(legacy)})
+        solvers = self.service.runtime_check(force=True)["solvers"]
+        self.assertIn("不是 FAST 原生适配器", solvers["fast"]["error"])
+        self.assertIn("不是 Kalibr 原生入口", solvers["kalibr"]["error"])
 
     def test_guidance_live_skew_matches_sampler_policy(self) -> None:
         from hscalib_core.guidance import evaluate
@@ -625,30 +553,6 @@ class StudioCalibrationTest(unittest.TestCase):
         }
         result = collect(request, job_dir, 0)
         self.assertTrue(result["capture_complete"])
-
-    def test_fast_container_tmpfs_staging_and_rewrite(self) -> None:
-        from engine.scripts.fast_container import TMPFS_OUTPUT_ROOT, _rewrite_output_paths, _stage_tmpfs_wrapper
-
-        wrapper = _stage_tmpfs_wrapper(["--mode", "extract", "--output", TMPFS_OUTPUT_ROOT], "/host/out")
-        self.assertEqual(wrapper[0], "-c")
-        self.assertIn(f"rm -rf {TMPFS_OUTPUT_ROOT}", wrapper[1])
-        self.assertNotIn(f"mkdir -p {TMPFS_OUTPUT_ROOT}", wrapper[1])
-        self.assertIn("copy_function=shutil.copyfile", wrapper[1])
-
-        out_dir = self.root / "fast-out"
-        (out_dir / "visualization").mkdir(parents=True)
-        (out_dir / "run_0").mkdir(parents=True)
-        (out_dir / "scene.json").write_text(
-            json.dumps({"image": f"{TMPFS_OUTPUT_ROOT}/visualization/scene-0-cam0.jpg"}),
-            encoding="utf-8",
-        )
-        (out_dir / "run_0" / "report.json").write_text(
-            json.dumps({"out": f"{TMPFS_OUTPUT_ROOT}/run_0"}),
-            encoding="utf-8",
-        )
-        _rewrite_output_paths(out_dir, [(TMPFS_OUTPUT_ROOT, str(out_dir))])
-        self.assertNotIn(TMPFS_OUTPUT_ROOT, (out_dir / "scene.json").read_text(encoding="utf-8"))
-        self.assertNotIn(TMPFS_OUTPUT_ROOT, (out_dir / "run_0" / "report.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

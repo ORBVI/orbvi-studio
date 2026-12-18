@@ -62,73 +62,20 @@ export type CalibrationToolStatus = {
   error?: string;
 };
 
-export type DockerImageSummary = {
-  id: string;
-  tags: string[];
-  architecture: string;
-  size_bytes: number;
-};
-
 export type SolverBackendStatus = {
   role: "fast" | "kalibr";
-  backend: "native" | "docker";
+  /** Native tools configured and runnable on this host; there is no other backend. */
   ready: boolean;
   revision?: string;
-  image?: DockerImageSummary | null;
-  arch_mismatch: boolean;
   warning?: string | null;
-  error?: string | null;
-  /** Why a configured native solver could not be used (Docker fallback applies). */
-  native_issue?: string | null;
-};
-
-export type DockerDaemonStatus = {
-  installed: boolean;
-  executable: string;
-  daemon_running: boolean;
-  server_version: string;
-  architecture: string;
-  memory_gb?: number | null;
-  memory_sufficient?: boolean | null;
-  recommended_memory_gb: number;
-  mount_ready: boolean;
-  mount_error?: string | null;
-  error?: string | null;
-};
-
-export type OfflineImageImportJob = {
-  id: string;
-  status: "running" | "succeeded" | "failed";
-  target: "auto" | "fast" | "kalibr";
-  archive_path: string;
-  archive_name: string;
-  archive_bytes: number;
-  started_unix_ms: number;
-  elapsed_ms: number;
-  loaded_images: Array<{
-    ref: string;
-    id: string;
-    tags: string[];
-    architecture: string;
-    size_bytes: number;
-    assigned_roles: string[];
-  }>;
-  bound_roles: string[];
-  log: string;
+  /** What is missing and where to configure it (Chinese, from the calibration service). */
   error?: string | null;
 };
 
 export type SolverRuntimeStatus = {
   host_os: string;
   host_arch: string;
-  policy: "linux_native_first" | "native_first" | "local_docker";
-  policy_label: string;
-  offline_import_only: boolean;
-  supported_archive_extensions: string[];
-  docker_needed: boolean;
-  docker: DockerDaemonStatus;
   solvers: Partial<Record<"fast" | "kalibr", SolverBackendStatus>>;
-  active_import?: OfflineImageImportJob | null;
 };
 
 export type CalibrationProfile = {
@@ -557,32 +504,6 @@ export class CalibrationClient {
 
   public async checkRuntime(): Promise<SolverRuntimeStatus> {
     return await this.requestJson<SolverRuntimeStatus>("/api/calibration/runtime/check");
-  }
-
-  public async startDocker(): Promise<{ started: boolean; app?: string; message: string }> {
-    return await this.requestJson<{ started: boolean; app?: string; message: string }>(
-      "/api/calibration/runtime/start-docker",
-      { method: "POST", body: {} },
-    );
-  }
-
-  public async importOfflineImage(params: {
-    archivePath: string;
-    target?: "auto" | "fast" | "kalibr";
-  }): Promise<OfflineImageImportJob> {
-    return await this.requestJson<OfflineImageImportJob>("/api/calibration/runtime/import-image", {
-      method: "POST",
-      body: {
-        archive_path: params.archivePath,
-        target: params.target ?? "auto",
-      },
-    });
-  }
-
-  public async getImportJob(importId: string): Promise<OfflineImageImportJob> {
-    return await this.requestJson<OfflineImageImportJob>(
-      `/api/calibration/runtime/import-jobs/${encodeURIComponent(importId)}`,
-    );
   }
 
   public async updateConfig(patch: Record<string, unknown>): Promise<CalibrationServiceConfig> {

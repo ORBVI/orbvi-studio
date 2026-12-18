@@ -51,7 +51,8 @@ function makeElectronBuilderConfig(params) {
             filter: [
               // Calibration engine: git submodule ORBVI/hscalib-engine (git submodule update --init).
               "engine/hscalib_core/**/*.py",
-              "engine/scripts/**/*.py",
+              "engine/scripts/**/*.py", // fast_native.py, kalibr_native.py (Kalibr itself is not bundled)
+              "engine/config/**/*", // vins/icm42688.yaml, the default IMU noise model
               "engine/LICENSE",
               "studio_calibration/**/*.py",
               "scripts/**/*.py",
@@ -149,7 +150,7 @@ function makeElectronBuilderConfig(params) {
       // Staged native tools (orbvi-adapter, orbvi-calibration stage/bin + stage/lib) are
       // single-arch and byte-identical in the x64 and arm64 halves of a universal build;
       // @electron/universal rejects identical Mach-O files unless they match this pattern.
-      // The calibration service checks the binary arch and falls back to Docker on mismatch.
+      // The calibration service checks the binary arch and reports station B as not ready on mismatch.
       x64ArchFiles: "Contents/Resources/{orbvi-adapter,orbvi-calibration}/**",
       icon: path.join(__dirname, "../resources/icon/icon.icns"),
       entitlements: path.join(__dirname, "../resources/mac/entitlements.plist"),

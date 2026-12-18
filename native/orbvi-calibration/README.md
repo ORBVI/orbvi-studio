@@ -22,8 +22,8 @@ git submodule update --init native/orbvi-calibration/engine   # or clone with --
 ## Features
 
 - **Camera Calibration (A)**: 4-camera live preview, TSCM checkerboard corner detection & 8×8 coverage guidance, supplemental capture, TSCM solving, quality gates (≤ 0.25 px mean reprojection error, ≥ 3 detections per camera, ≥ 1 adjacent co-visibility), export, and confirmation/freeze.
-- **Camera–LiDAR Position Calibration (B)**: 4 cameras × 3 independent static angles (12 positions), 6-second static capture, FAST-Calib2 feature extraction, joint calibration (ROS-free native FAST tools, Docker fallback), SDK package preparation (`validate_master.py` + `orbvi_calibration_master.json`), export (`board-files.zip`), and SDK installation with readback verification (`hscalib_calibration_install`).
-- **VINS Calibration**: Independent 4-direction stereo-IMU calibration (`前—右`, `右—后`, `后—左`, `左—前`) reusing the latest confirmed Station A `camera_config.yaml`, rectified stereo preview, ROS1 bag export, Kalibr joint solve, `fisheye_8s-experimental.zip` export, and one-click SSH board directory write. Configure your local SSH agent or private key before writing. To use an existing OpenSSH password helper, set `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE=force` in the calibration service environment. It stages and verifies all nine files, overwrites them using `sudo -n` without creating backups, then checks SHA256 again on the board.
+- **Camera–LiDAR Position Calibration (B)**: 4 cameras × 3 independent static angles (12 positions), 6-second static capture, FAST-Calib2 feature extraction, joint calibration (ROS-free native FAST tools), SDK package preparation (`validate_master.py` + `orbvi_calibration_master.json`), export (`board-files.zip`), and SDK installation with readback verification (`hscalib_calibration_install`).
+- **VINS Calibration**: Independent 4-direction stereo-IMU calibration (`前—右`, `右—后`, `后—左`, `左—前`) reusing the latest confirmed Station A `camera_config.yaml`, rectified stereo preview, ROS1 bag export and Kalibr joint solve on the native Kalibr build, `fisheye_8s-experimental.zip` export, and one-click SSH board directory write. Configure your local SSH agent or private key before writing. To use an existing OpenSSH password helper, set `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE=force` in the calibration service environment. It stages and verifies all nine files, overwrites them using `sudo -n` without creating backups, then checks SHA256 again on the board.
 
 ## Running Manually
 
@@ -34,14 +34,22 @@ PYTHONPATH=native/orbvi-calibration python3 -m studio_calibration \
   --config /path/to/studio-calibration-config.json
 ```
 
-See `config/tools.example.json` for the native tool configuration template (`sdk.library`, `extract_b`, `solve_b`, `installation`, `vins.library`, `export_vins`, `solve_vins`). Station B runs FAST natively; see the next section.
+See `config/tools.example.json` for the native tool configuration template (`sdk.library`, `extract_b`, `solve_b`, `installation`, `vins.library`, `export_vins`, `solve_vins`).
 
-## Native FAST (Station B) without ROS or Docker
+## Native solvers only
+
+Station B (FAST-Calib2) and VINS (Kalibr) run only as native host tools from the engine submodule;
+there is no other solver backend. `studio_calibration/solver_runtime.py` checks each configured
+command. A solver whose tools are missing, unconfigured or built for another CPU architecture is
+reported as not ready (`/api/calibration/runtime/check`, `/api/calibration/status`) with a message
+naming what is missing and where to configure it, and its jobs are refused when they are submitted.
+Station A (TSCM) is unaffected.
+
+## Native FAST (Station B)
 
 Station B extraction (`extract_b`) and joint solve (`solve_b`) run on the host through
-`engine/scripts/fast_native.py`, a standard-library-only adapter that replaces the Docker image's
-`runner.py` (no rosbag, roscore or rosparam). It needs three ROS-free FAST-Calib2 executables in
-one directory:
+`engine/scripts/fast_native.py`, a standard-library-only adapter. It needs three ROS-free
+FAST-Calib2 executables in one directory:
 
 | Tool | Invocation |
 | --- | --- |
@@ -51,21 +59,18 @@ one directory:
 
 On Windows they are `*.exe`. Tools are passed as explicit `--fast-calib` / `--rig-calib` /
 `--visualize` paths (preferred: each job's tool snapshot then freezes their SHA-256) or looked up
-by name in `--bin-dir`; explicit paths win. The adapter keeps `runner.py`'s arguments, output layout
-(`cam<N>/<run>/report.json`, `scene.json`, `extraction-report.json`, `visualization/`) and exit
-codes; the only difference is that no `output/capture.bag` is written.
+by name in `--bin-dir`; explicit paths win. Outputs are `cam<N>/<run>/report.json`, `scene.json`,
+`extraction-report.json` and `visualization/`.
 
-### Selection and fallback
+### Configuration
 
-- FAST prefers native on macOS, Windows and Linux; Kalibr (VINS) keeps its old policy (native on Linux only).
 - When `stage/bin` holds the three tools, the service wires them automatically with explicit paths.
-  A native command in `tools.json` takes precedence (see `config/tools.example.json`). Relative tool
-  paths and `--bin-dir` resolve against the tools file first, then this directory. On Windows use
-  `python` in place of `python3`.
-- If the native tools are missing, are not executable, or are built for another CPU architecture,
-  the runtime status reports `native_issue` and uses the imported offline Docker image
-  (`engine/scripts/fast_container.py`). The UI shows the reason as a warning, or as part of the error when
-  Docker is unavailable too.
+  A `fast_native.py` command in `tools.json` takes precedence (see `config/tools.example.json`); any
+  other `extract_b` / `solve_b` command is replaced by the staged tools, or reported as not ready
+  when nothing is staged. Relative tool paths and `--bin-dir` resolve against the tools file first,
+  then this directory. On Windows use `python` in place of `python3`.
+- If a tool is missing, is not executable, or is built for another CPU architecture, station B is
+  not ready and the UI shows the reason.
 - `stage/fast-native.json` (written by the staging script) supplies the revision shown in the UI
   and marks stub builds, which the UI flags as not a real calibration.
 
@@ -95,7 +100,8 @@ On Linux, `--bundle-libs` copies the non-glibc libraries reported by `ldd` into 
 `patchelf` is installed, it also sets `RPATH=$ORIGIN/../lib`. Either way, `fast_native.py` puts
 `stage/lib` on `LD_LIBRARY_PATH` (`PATH` on Windows, `DYLD_FALLBACK_LIBRARY_PATH` on macOS dev builds).
 The tools are single-arch. A universal macOS build carries the build host's slice
-(`mac.x64ArchFiles` allows this), and the service falls back to Docker on Macs that cannot run it.
+(`mac.x64ArchFiles` allows this); on Macs that cannot run that slice, station B reports the
+architecture mismatch and is not ready.
 
 ### Contract stubs
 
@@ -105,7 +111,27 @@ codes, which lets you exercise the UI flow, but their output is not a calibratio
 `FAST_STUB_FAIL_CAMERAS=cam1`, `FAST_STUB_SOLVE_EXIT=6`, `FAST_STUB_VISUALIZE_EXIT=1`. Packaging
 refuses a stub stage unless `ORBVI_ALLOW_FAST_STUB=1` is set.
 
-Tests: `cd native/orbvi-calibration && python3 -m pytest tests engine/tests` (the native path is covered in `tests/test_fast_native.py`; `engine/tests` is the shared engine suite).
+Tests: `cd native/orbvi-calibration && python3 -m pytest tests engine/tests` (the native FAST and Kalibr paths are covered in `tests/test_fast_native.py`; `engine/tests` is the shared engine suite).
+
+## Native Kalibr (VINS)
+
+`export_vins` and `solve_vins` run `engine/scripts/kalibr_native.py` with the Python interpreter of
+the Kalibr build environment; `--kalibr-prefix` names the `site-packages` directory of the Kalibr
+install (see the engine README, "VINS runtime"):
+
+```json
+"export_vins": {"command": ["<env>/bin/python", "engine/scripts/kalibr_native.py",
+                            "--kalibr-prefix", "<install>/lib/python3.X/site-packages", "--mode", "export"]},
+"solve_vins":  {"command": ["<env>/bin/python", "engine/scripts/kalibr_native.py",
+                            "--kalibr-prefix", "<install>/lib/python3.X/site-packages", "--mode", "solve"]}
+```
+
+The service checks that the interpreter exists and matches the host architecture, that the script
+is the engine's own `kalibr_native.py`, that the `--kalibr-prefix` directory exists, that `--mode`
+matches the step, and that Kalibr's CLI scripts are present (`engine/algorithms/kalibr/...`, or the
+directory named by `KALIBR_SCRIPTS`). Relative `--kalibr-prefix` paths resolve like `--bin-dir`.
+The installer does not bundle a Kalibr build yet, so VINS solving reports not ready until one is
+configured. The default IMU noise model is `engine/config/vins/icm42688.yaml`.
 
 Verified on macOS arm64 with FAST-Calib2 `rosfree` binaries built against Homebrew PCL 1.15, Ceres
 and `opencv@4`. Staging relocated 188 dylibs, and the stage is about 290 MB.

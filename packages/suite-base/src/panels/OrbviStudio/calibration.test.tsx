@@ -357,7 +357,7 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
     render(
       <CameraCalibrationView
         sn="ORBVI4VL000001"
-        deviceHost="192.168.101.127"
+        deviceHost="192.0.2.10"
         devicePort={18088}
         rawImages={{}}
         serviceUrl="http://127.0.0.1:8858"
@@ -418,7 +418,7 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
     render(
       <VinsCalibrationView
         sn={state.sn}
-        deviceHost="192.168.101.127"
+        deviceHost="192.0.2.10"
         devicePort={18088}
         rawImages={{}}
         serviceUrl="http://127.0.0.1:8858"
@@ -470,7 +470,7 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
     render(
       <VinsCalibrationView
         sn={state.sn}
-        deviceHost="192.168.101.127"
+        deviceHost="192.0.2.10"
         devicePort={18088}
         rawImages={{}}
         serviceUrl="http://127.0.0.1:8858"
@@ -503,30 +503,8 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
       runtime: {
         host_os: "darwin",
         host_arch: "arm64",
-        policy: "local_docker",
-        policy_label: "本机 Docker",
-        offline_import_only: true,
-        supported_archive_extensions: [".tar"],
-        docker_needed: true,
-        docker: {
-          installed: true,
-          executable: "docker",
-          daemon_running: true,
-          server_version: "27",
-          architecture: "arm64",
-          memory_gb: 7.7,
-          recommended_memory_gb: 8,
-          mount_ready: true,
-        },
         solvers: {
-          kalibr: {
-            role: "kalibr",
-            backend: "docker",
-            ready: true,
-            arch_mismatch: true,
-            warning: "镜像将通过转译运行",
-            image: { id: "img", tags: ["kalibr:test"], architecture: "amd64", size_bytes: 1024 },
-          },
+          kalibr: { role: "kalibr", ready: true, revision: "kalibr-rosfree" },
         },
       },
       frozen_a: {
@@ -573,7 +551,7 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
     render(
       <VinsCalibrationView
         sn="ORBVI4VL000001"
-        deviceHost="192.168.101.127"
+        deviceHost="192.0.2.10"
         devicePort={18088}
         rawImages={{}}
         serviceUrl="http://127.0.0.1:8858"
@@ -583,20 +561,19 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
       />,
     );
 
-    const summary = await screen.findByText("环境与标定详情");
+    const summary = await screen.findByText("标定依赖详情");
     const details = summary.closest("details");
     expect(details?.open).toBe(false);
-    expect(screen.getByText("kalibr:test").closest("summary")).toBe(summary.closest("summary"));
-    for (const text of [/架构：amd64/, /大小：1 KB/, /Docker 内存：7.7 GB/, /转译运行/, /已自动复用/]) {
-      expect(screen.getByText(text).closest("details")).toBe(details);
-    }
+    expect(screen.getByText(/本机原生 \(arm64\)/)).toBeTruthy();
+    expect(screen.getByText("版本：kalibr-rosfree")).toBeTruthy();
+    expect(screen.getByText(/已自动复用/).closest("details")).toBe(details);
     fireEvent.click(summary);
     expect(details?.open).toBe(true);
     fireEvent.click(summary);
     expect(details?.open).toBe(false);
     expect(screen.getByRole("button", { name: "导出 VINS 标定文件 (.zip)" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "写入板端目录" })).toBeTruthy();
-    expect(screen.getByText(/SSH 连接设置/).textContent).toContain("orbvi@192.168.101.127:22");
+    expect(screen.getByText(/SSH 连接设置/).textContent).toContain("orbvi@192.0.2.10:22");
     const write = jest.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);
       if (url.endsWith("/write-board")) {
@@ -611,7 +588,7 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
       expect.objectContaining({
         body: JSON.stringify({
           job_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-          host: "192.168.101.127",
+          host: "192.0.2.10",
           ssh_user: "orbvi",
           ssh_port: 22,
           board_dir: "/var/lib/board-calib/fisheye_8s",
@@ -624,7 +601,7 @@ describe("CameraCalibrationView and VinsCalibrationView", () => {
   });
 });
 
-describe("SolverRuntimeBanner (offline-only Docker & automatic Linux native policy)", () => {
+describe("SolverRuntimeBanner (native solvers only)", () => {
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
@@ -632,32 +609,12 @@ describe("SolverRuntimeBanner (offline-only Docker & automatic Linux native poli
     jest.restoreAllMocks();
   });
 
-  it("shows automatic Linux native status with no Docker warning and no mode selector", () => {
+  it("shows a ready native solver with its revision and no image controls", () => {
     const runtime: SolverRuntimeStatus = {
       host_os: "linux",
       host_arch: "amd64",
-      policy: "linux_native_first",
-      policy_label: "Ubuntu / Linux 自动优先使用本机原生求解，未部署时回退本机 Docker",
-      offline_import_only: true,
-      supported_archive_extensions: [".tar", ".tar.gz", ".tgz", ".tar.zst"],
-      docker_needed: false,
-      docker: {
-        installed: false,
-        executable: "",
-        daemon_running: false,
-        server_version: "",
-        architecture: "",
-        recommended_memory_gb: 8,
-        mount_ready: true,
-      },
       solvers: {
-        fast: {
-          role: "fast",
-          backend: "native",
-          ready: true,
-          revision: "native-fast-v1",
-          arch_mismatch: false,
-        },
+        fast: { role: "fast", ready: true, revision: "native-fast-v1" },
       },
     };
 
@@ -672,137 +629,49 @@ describe("SolverRuntimeBanner (offline-only Docker & automatic Linux native poli
 
     expect(screen.getByText(/本机原生 \(amd64\)/)).toBeTruthy();
     expect(screen.getByText("就绪")).toBeTruthy();
+    expect(screen.getByText("版本：native-fast-v1")).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.queryByText(/在线拉取/)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText(/镜像/)).toBeNull();
   });
 
-  it("shows offline archive import without any online pull button on macOS/Windows Docker mode", async () => {
+  it("explains a missing native Kalibr build and rechecks on request", async () => {
+    const error =
+      "尚未配置 Kalibr 原生求解（tools.export_vins / tools.solve_vins）。安装包暂未内置 Kalibr";
     const runtime: SolverRuntimeStatus = {
       host_os: "darwin",
       host_arch: "arm64",
-      policy: "local_docker",
-      policy_label: "macOS / Windows 自动使用本机 Docker（仅支持离线镜像包导入）",
-      offline_import_only: true,
-      supported_archive_extensions: [".tar", ".tar.gz", ".tgz", ".tar.zst"],
-      docker_needed: true,
-      docker: {
-        installed: true,
-        executable: "/usr/local/bin/docker",
-        daemon_running: true,
-        server_version: "27.1.0",
-        architecture: "arm64",
-        memory_gb: 12,
-        memory_sufficient: true,
-        recommended_memory_gb: 8,
-        mount_ready: true,
-      },
       solvers: {
-        kalibr: {
-          role: "kalibr",
-          backend: "docker",
-          ready: false,
-          arch_mismatch: false,
-          error: "尚未导入 Kalibr (VINS) 离线求解镜像",
-        },
+        kalibr: { role: "kalibr", ready: false, revision: "", error },
       },
     };
-
-    const fetchMock = jest.fn(async () =>
-      mockJsonResponse({
-        id: "imp-1",
-        status: "running",
-        target: "kalibr",
-        archive_path: "/tmp/kalibr.tar.gz",
-        archive_name: "kalibr.tar.gz",
-        archive_bytes: 1_000_000,
-        started_unix_ms: Date.now(),
-        elapsed_ms: 100,
-        loaded_images: [],
-        bound_roles: [],
-        log: "loading",
-      }),
-    );
+    const fetchMock = jest.fn(async () => mockJsonResponse(runtime));
     globalThis.fetch = fetchMock as typeof fetch;
+    const onRefresh = jest.fn();
 
     render(
       <SolverRuntimeBanner
         role="kalibr"
         client={new CalibrationClient("http://127.0.0.1:8858")}
         runtime={runtime}
-        onRefresh={jest.fn()}
+        onRefresh={onRefresh}
       />,
     );
 
-    expect(screen.getByText(/本机 Docker \(arm64\)/)).toBeTruthy();
-    expect(screen.getByText(/仅支持离线 Docker 镜像包导入/)).toBeTruthy();
-    expect(screen.queryByText(/在线拉取/)).toBeNull();
-    expect(screen.queryByText(/一键下载/)).toBeNull();
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("未就绪")).toBeTruthy();
+    expect(screen.getByText(error)).toBeTruthy();
+    expect(screen.getByText(/VINS Bag 导出与联合求解需要本机 Kalibr 原生构建/)).toBeTruthy();
+    expect(screen.queryByText(/镜像/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /启动|导入/ })).toBeNull();
 
-    fireEvent.change(screen.getByLabelText("离线镜像包路径"), {
-      target: { value: "/tmp/kalibr.tar.gz" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "导入离线包" }));
-
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://127.0.0.1:8858/api/calibration/runtime/import-image",
-        expect.objectContaining({
-          method: "POST",
-          body: JSON.stringify({ archive_path: "/tmp/kalibr.tar.gz", target: "kalibr" }),
-        }),
-      );
+      expect(onRefresh).toHaveBeenCalled();
     });
-  });
-
-  it("shows start-docker button when Docker daemon is stopped on macOS/Windows", async () => {
-    const runtime: SolverRuntimeStatus = {
-      host_os: "windows",
-      host_arch: "amd64",
-      policy: "local_docker",
-      policy_label: "macOS / Windows 自动使用本机 Docker（仅支持离线镜像包导入）",
-      offline_import_only: true,
-      supported_archive_extensions: [".tar", ".tar.gz", ".tgz", ".tar.zst"],
-      docker_needed: true,
-      docker: {
-        installed: true,
-        executable: "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe",
-        daemon_running: false,
-        server_version: "",
-        architecture: "",
-        recommended_memory_gb: 8,
-        mount_ready: true,
-        error: "Docker 服务未启动",
-      },
-      solvers: {
-        fast: {
-          role: "fast",
-          backend: "docker",
-          ready: false,
-          arch_mismatch: false,
-          error: "Docker 服务未启动",
-        },
-      },
-    };
-
-    const fetchMock = jest.fn(async () =>
-      mockJsonResponse({ started: true, app: "Docker Desktop", message: "正在启动 Docker Desktop" }),
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:8858/api/calibration/runtime/check",
+      expect.anything(),
     );
-    globalThis.fetch = fetchMock as typeof fetch;
-
-    render(
-      <SolverRuntimeBanner
-        role="fast"
-        client={new CalibrationClient("http://127.0.0.1:8858")}
-        runtime={runtime}
-        onRefresh={jest.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "启动 Docker" }));
-    await waitFor(() => {
-      expect(screen.getByText("正在启动 Docker Desktop")).toBeTruthy();
-    });
   });
 
   it("collapses MetricsTable by default and expands detailed rows on click", () => {

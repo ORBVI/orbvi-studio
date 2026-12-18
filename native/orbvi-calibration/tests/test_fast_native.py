@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Native (ROS-free, Docker-free) FAST path: adapter, stubs, staging and runtime selection."""
+"""Native (ROS-free) FAST and Kalibr paths: adapter, stubs, staging and native-only readiness."""
 
 import json
 import os
@@ -23,8 +23,13 @@ import studio_calibration  # noqa: E402,F401  puts the engine submodule on sys.p
 import fast_native  # noqa: E402
 import stage_fast_native  # noqa: E402
 from hscalib_core.adapters import collect  # noqa: E402
-from studio_calibration import docker_runtime, service as service_module  # noqa: E402
-from studio_calibration.docker_runtime import SolverRuntimeManager, binary_architectures, native_command_state  # noqa: E402
+from studio_calibration import service as service_module, solver_runtime  # noqa: E402
+from studio_calibration.solver_runtime import (  # noqa: E402
+    SolverRuntimeManager,
+    binary_architectures,
+    fast_command_state,
+    kalibr_command_state,
+)
 from studio_calibration.service import StudioCalibrationService  # noqa: E402
 
 B_CONFIG = ROOT / "config" / "4vl-b-extraction.json"
@@ -356,45 +361,50 @@ class FastNativeRuntimeTest(unittest.TestCase):
                                  "revision": "fast-rosfree-test"}
                           for kind, mode in (("extract_b", "extract"), ("solve_b", "solve"))}}
 
-    def check(self, host_os: str, tools: dict, *, docker: str | None = None, saved=None) -> dict:
-        manager = SolverRuntimeManager(self.root / "data", host_os=host_os, host_arch="arm64")
-        with patch.object(docker_runtime, "find_docker_executable", return_value=docker), \
-             patch.object(SolverRuntimeManager, "_inspect_docker_daemon", return_value={
-                 "installed": bool(docker), "executable": docker or "", "daemon_running": bool(docker),
-                 "server_version": "", "architecture": "arm64", "memory_gb": 16, "memory_sufficient": True,
-                 "recommended_memory_gb": 8, "mount_ready": True, "mount_error": None,
-                 "error": None if docker else "本机未安装 Docker"}), \
-             patch.object(SolverRuntimeManager, "inspect_image", return_value={
-                 "id": "sha256:" + "b" * 64, "tags": ["orbvi/fast:1"], "architecture": "arm64",
-                 "size_bytes": 1, "created": "", "labels": {}}):
-            return manager.check(tools, saved)
+    def check(self, host_os: str, tools: dict) -> dict:
+        return SolverRuntimeManager(self.root / "data", host_os=host_os, host_arch="arm64").check(tools)
 
-    def test_native_fast_preferred_on_every_os_kalibr_unchanged(self) -> None:
+    def test_native_fast_ready_on_every_os_without_fallback_fields(self) -> None:
         for host_os in ("darwin", "windows", "linux"):
             status = self.check(host_os, self.tools())
+            self.assertEqual(set(status), {"host_os", "host_arch", "solvers"})
             fast = status["solvers"]["fast"]
-            self.assertEqual((fast["backend"], fast["ready"], fast["revision"]), ("native", True, "fast-rosfree-test"))
-            self.assertEqual(status["solvers"]["kalibr"]["backend"], "docker")
-            self.assertEqual(status["policy"], "linux_native_first" if host_os == "linux" else "native_first")
-        self.assertIn("FAST-Calib2", self.check("darwin", self.tools())["policy_label"])
+            self.assertEqual((fast["ready"], fast["revision"], fast["error"]), (True, "fast-rosfree-test", None))
+            self.assertEqual(set(fast), {"role", "ready", "revision", "warning", "error"})
+            kalibr = status["solvers"]["kalibr"]
+            self.assertFalse(kalibr["ready"])
+            self.assertIn("安装包暂未内置 Kalibr", kalibr["error"])
 
     def test_stub_manifest_surfaces_warning(self) -> None:
         stage_fast_native.write_manifest(self.bin_dir.parent, {}, revision="stub", stub=True, libraries=[])
         self.assertIn("桩程序", self.check("darwin", self.tools())["solvers"]["fast"]["warning"])
 
-    def test_missing_native_tool_falls_back_to_docker(self) -> None:
+    def test_missing_native_tool_is_an_error(self) -> None:
         (self.bin_dir / "fast_visualize").unlink()
-        saved = {"fast": {"id": "sha256:" + "b" * 64, "tag": "orbvi/fast:1"}}
-        fast = self.check("darwin", self.tools(), docker="/usr/local/bin/docker", saved=saved)["solvers"]["fast"]
-        self.assertEqual((fast["backend"], fast["ready"]), ("docker", True))
-        self.assertIn("fast_visualize", fast["native_issue"])
-        self.assertIn("已回退本机 Docker", fast["warning"])
-        fast = self.check("windows", self.tools())["solvers"]["fast"]
-        self.assertEqual((fast["backend"], fast["ready"]), ("docker", False))
-        self.assertIn("fast_visualize", fast["error"])
-        self.assertIn("Docker 兜底也不可用", fast["error"])
-        missing_dir = self.check("darwin", self.tools(self.root / "nowhere"))["solvers"]["fast"]["native_issue"]
+        for host_os in ("darwin", "windows", "linux"):
+            fast = self.check(host_os, self.tools())["solvers"]["fast"]
+            self.assertFalse(fast["ready"])
+            self.assertEqual(fast["revision"], "")
+            self.assertIn("本机 FAST 原生工具缺失：fast_visualize", fast["error"])
+            self.assertIn("scripts/stage_fast_native.py", fast["error"])
+        missing_dir = self.check("darwin", self.tools(self.root / "nowhere"))["solvers"]["fast"]["error"]
         self.assertIn("目录不存在", missing_dir)
+        unconfigured = self.check("darwin", {})["solvers"]["fast"]["error"]
+        self.assertTrue(unconfigured.startswith("尚未配置 FAST 原生求解"))
+        self.assertEqual(unconfigured.count("尚未配置"), 1)
+
+    def test_only_the_native_adapter_is_accepted(self) -> None:
+        other = self.root / "solver.sh"
+        other.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        other.chmod(0o755)
+        tools = {"tools": {kind: {"command": [str(other), "--mode", "extract"]} for kind in ("extract_b", "solve_b")}}
+        fast = self.check("linux", tools)["solvers"]["fast"]
+        self.assertFalse(fast["ready"])
+        self.assertIn("不是 FAST 原生适配器", fast["error"])
+        ready, issue = fast_command_state(["no-such-python-here", str(ADAPTER), "--bin-dir", str(self.bin_dir)],
+                                          "darwin", "arm64", "extract_b")
+        self.assertFalse(ready)
+        self.assertIn("Python 解释器", issue)
 
     def test_explicit_paths_need_only_the_tools_of_their_mode(self) -> None:
         def command(mode: str, **paths: Path) -> list[str]:
@@ -403,10 +413,10 @@ class FastNativeRuntimeTest(unittest.TestCase):
         extract = command("extract", fast_calib=self.bin_dir / "fast_calib", visualize=self.bin_dir / "fast_visualize")
         solve = command("solve", rig_calib=self.bin_dir / "rig_calib", visualize=self.bin_dir / "fast_visualize")
         tools = {"tools": {"extract_b": {"command": extract}, "solve_b": {"command": solve}}}
-        self.assertEqual(self.check("windows", tools)["solvers"]["fast"]["backend"], "native")
+        self.assertTrue(self.check("windows", tools)["solvers"]["fast"]["ready"])
         (self.bin_dir / "rig_calib").unlink()
-        self.assertEqual(native_command_state(extract, "darwin", "arm64"), (True, None))
-        ready, issue = native_command_state(solve, "darwin", "arm64")
+        self.assertEqual(fast_command_state(extract, "darwin", "arm64"), (True, None))
+        ready, issue = fast_command_state(solve, "darwin", "arm64")
         self.assertFalse(ready)
         self.assertIn("rig_calib", issue)
 
@@ -424,16 +434,20 @@ class FastNativeRuntimeTest(unittest.TestCase):
                                   "sh": set()})
         (self.bin_dir / "fast_calib").write_bytes(elf_x64)
         command = self.tools()["tools"]["extract_b"]["command"]
-        ready, issue = native_command_state(command, "linux", "arm64")
+        ready, issue = fast_command_state(command, "linux", "arm64")
         self.assertFalse(ready)
-        self.assertIn("架构", issue)
+        self.assertIn("架构 (amd64) 与本机 (arm64) 不兼容", issue)
+        fast = SolverRuntimeManager(self.root / "data", host_os="linux", host_arch="arm64").check(self.tools())
+        self.assertFalse(fast["solvers"]["fast"]["ready"])
         (self.bin_dir / "fast_calib").write_bytes(mach_x64)
-        self.assertEqual(native_command_state(command, "darwin", "arm64"), (True, None))  # Rosetta
+        self.assertEqual(fast_command_state(command, "darwin", "arm64"), (True, None))  # Rosetta
 
-    def test_service_wires_staged_tools_and_keeps_docker_as_fallback(self) -> None:
-        image = {"fast": {"id": "sha256:" + "c" * 64, "tag": "orbvi/fast:2"}}
+    def test_service_wires_staged_tools_and_refuses_jobs_without_them(self) -> None:
         config = self.root / "config.json"
-        config.write_text(json.dumps({"docker_images": image}), encoding="utf-8")
+        legacy = self.root / "tools.json"
+        # A FAST command that is not the native adapter is replaced by the staged tools.
+        legacy.write_text(json.dumps({"tools": {"extract_b": {"command": ["python3", "old_runner.py"]}}}), encoding="utf-8")
+        config.write_text(json.dumps({"tools_file": str(legacy)}), encoding="utf-8")
         with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.bin_dir):
             svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="darwin", host_arch="arm64")
         command = svc._tools["tools"]["extract_b"]["command"]
@@ -441,6 +455,7 @@ class FastNativeRuntimeTest(unittest.TestCase):
                                        "--visualize", str(self.bin_dir / "fast_visualize"), "--mode", "extract"])
         solve = svc._tools["tools"]["solve_b"]["command"]
         self.assertEqual(solve[2:4], ["--rig-calib", str(self.bin_dir / "rig_calib")])
+        self.assertTrue(svc.runtime_check(force=True)["solvers"]["fast"]["ready"])
         # Explicit absolute paths let the job snapshot freeze each binary's SHA-256.
         from hscalib_core.jobs import tool_snapshot
         frozen = tool_snapshot(svc._tools, "solve_b")["command_file_sha256"]
@@ -448,7 +463,14 @@ class FastNativeRuntimeTest(unittest.TestCase):
         self.assertIn(str(self.bin_dir / "fast_visualize"), frozen)
         with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
             svc = StudioCalibrationService(self.root / "svc2", config, auto_worker=False, host_os="darwin", host_arch="arm64")
-        self.assertIn("--image", svc._tools["tools"]["extract_b"]["command"])
+        self.assertEqual(svc._tools["tools"]["extract_b"]["command"], ["python3", "old_runner.py"])
+        status = svc.status()
+        self.assertFalse(status["runtime"]["solvers"]["fast"]["ready"])
+        self.assertFalse(status["tools"]["extract_b"]["available"])
+        self.assertIn("不是 FAST 原生适配器", status["tools"]["extract_b"]["error"])
+        self.assertIn("尚未配置 FAST 原生求解（tools.solve_b）", status["tools"]["solve_b"]["error"])
+        with self.assertRaisesRegex(ValueError, "尚未配置 FAST 原生求解"):
+            svc.start_solve_b({"sn": "SN", "a_job_id": "x", "scene_job_ids": [f"s{i}" for i in range(12)]})
 
     def test_tools_json_relative_bin_dir_is_resolved(self) -> None:
         # engine/scripts/... is the current spelling; scripts/... is kept for tools.json files
@@ -467,8 +489,99 @@ class FastNativeRuntimeTest(unittest.TestCase):
                 command = svc._tools["tools"]["extract_b"]["command"]
                 self.assertEqual(command[1], str(ADAPTER.resolve()))
                 self.assertEqual(command[3], str(self.bin_dir.resolve()))
-                with patch.object(docker_runtime, "find_docker_executable", return_value=None):
-                    self.assertEqual(svc.runtime_check(force=True)["solvers"]["fast"]["backend"], "native")
+                self.assertTrue(svc.runtime_check(force=True)["solvers"]["fast"]["ready"])
+
+
+class KalibrNativeRuntimeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.prefix = self.root / "kalibr" / "lib" / "site-packages"
+        self.prefix.mkdir(parents=True)
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("KALIBR_SCRIPTS", None)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def command(self, mode: str, *, python: str = sys.executable, script: Path | None = None,
+                prefix: Path | None = None) -> list[str]:
+        script = script or solver_runtime.KALIBR_NATIVE_SCRIPT_PATH
+        return [python, str(script), "--kalibr-prefix", str(prefix or self.prefix), "--mode", mode]
+
+    def tools(self, **kwargs) -> dict:
+        return {"tools": {kind: {"command": self.command(mode, **kwargs), "revision": "kalibr-rosfree-test"}
+                          for kind, mode in (("export_vins", "export"), ("solve_vins", "solve"))}}
+
+    def check(self, tools: dict, host_os: str = "darwin", host_arch: str = "arm64") -> dict:
+        return SolverRuntimeManager(self.root / "data", host_os=host_os, host_arch=host_arch).check(tools)["solvers"]["kalibr"]
+
+    def test_engine_ships_kalibr_native_and_default_imu(self) -> None:
+        self.assertTrue(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH.is_file())
+        self.assertTrue(service_module.DEFAULT_IMU_YAML_PATH.is_file())
+
+    def test_configured_kalibr_is_ready(self) -> None:
+        kalibr = self.check(self.tools())
+        self.assertEqual((kalibr["ready"], kalibr["revision"], kalibr["error"]), (True, "kalibr-rosfree-test", None))
+
+    def test_unconfigured_kalibr_is_not_ready_with_a_hint(self) -> None:
+        kalibr = self.check({"tools": {}})
+        self.assertFalse(kalibr["ready"])
+        self.assertTrue(kalibr["error"].startswith("尚未配置 Kalibr 原生求解"))
+        self.assertEqual(kalibr["error"].count("安装包暂未内置 Kalibr"), 1)
+        self.assertIn("--kalibr-prefix", kalibr["error"])
+
+    def test_each_requirement_is_checked(self) -> None:
+        copy = self.root / "kalibr_native.py"
+        shutil.copy(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH, copy)
+        x64_python = self.root / "python-x64"
+        x64_python.write_bytes(b"\x7fELF" + b"\0" * 14 + (0x3E).to_bytes(2, "little"))
+        x64_python.chmod(0o755)
+        cases = {
+            "Kalibr 安装目录不存在": self.command("export", prefix=self.root / "missing"),
+            "应使用标定引擎自带的": self.command("export", script=copy),
+            "找不到 Kalibr 环境的 Python 解释器": self.command("export", python=str(self.root / "no-python")),
+            "--mode 应为 export": self.command("solve"),
+            "缺少 --kalibr-prefix": [sys.executable, str(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH), "--mode", "export"],
+            "不是 Kalibr 原生入口": [sys.executable, "-m", "something"],
+        }
+        for expected, command in cases.items():
+            with self.subTest(expected=expected):
+                ready, issue = kalibr_command_state(command, "darwin", "arm64", "export_vins")
+                self.assertFalse(ready)
+                self.assertIn(expected, issue)
+        ready, issue = kalibr_command_state(self.command("export", python=str(x64_python)), "linux", "arm64", "export_vins")
+        self.assertFalse(ready)
+        self.assertIn("架构 (amd64) 与本机 (arm64) 不兼容", issue)
+        os.environ["KALIBR_SCRIPTS"] = str(self.root)
+        ready, issue = kalibr_command_state(self.command("export"), "darwin", "arm64", "export_vins")
+        self.assertFalse(ready)
+        self.assertIn("KALIBR_SCRIPTS", issue)
+
+    def test_service_resolves_relative_kalibr_paths_and_gates_jobs(self) -> None:
+        tools_file = self.root / "tools.json"
+        tools_file.write_text(json.dumps({"tools": {
+            kind: {"command": [sys.executable, "engine/scripts/kalibr_native.py", "--kalibr-prefix",
+                               "kalibr/lib/site-packages", "--mode", mode], "revision": "kalibr-rosfree-test"}
+            for kind, mode in (("export_vins", "export"), ("solve_vins", "solve"))}}), encoding="utf-8")
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"tools_file": str(tools_file)}), encoding="utf-8")
+        with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
+            svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="darwin", host_arch="arm64")
+        command = svc._tools["tools"]["export_vins"]["command"]
+        self.assertEqual(command[1], str(solver_runtime.KALIBR_NATIVE_SCRIPT_PATH.resolve()))
+        self.assertEqual(command[3], str(self.prefix.resolve()))
+        self.assertTrue(svc.runtime_check(force=True)["solvers"]["kalibr"]["ready"])
+        self.assertTrue(svc.status()["tools"]["solve_vins"]["available"])
+
+        tools_file.write_text("{}", encoding="utf-8")
+        with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
+            svc = StudioCalibrationService(self.root / "svc2", config, auto_worker=False, host_os="darwin", host_arch="arm64")
+        with self.assertRaisesRegex(ValueError, "安装包暂未内置 Kalibr"):
+            svc.start_export_vins({"sn": "SN", "capture_job_id": "x"})
+        self.assertFalse(svc.status()["tools"]["export_vins"]["available"])
 
 
 if __name__ == "__main__":

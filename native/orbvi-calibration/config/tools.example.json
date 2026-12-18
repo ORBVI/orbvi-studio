@@ -33,25 +33,25 @@
     },
     "export_vins": {
       "command": [
-        "/usr/bin/python3",
-        "engine/scripts/kalibr_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_KALIBR_IMAGE_ID",
+        "/opt/orbvi-calibration/kalibr/env/bin/python",
+        "engine/scripts/kalibr_native.py",
+        "--kalibr-prefix",
+        "/opt/orbvi-calibration/kalibr/install/lib/python3.10/site-packages",
         "--mode",
         "export"
       ],
-      "revision": "kalibr-noetic"
+      "revision": "kalibr-rosfree"
     },
     "solve_vins": {
       "command": [
-        "/usr/bin/python3",
-        "engine/scripts/kalibr_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_KALIBR_IMAGE_ID",
+        "/opt/orbvi-calibration/kalibr/env/bin/python",
+        "engine/scripts/kalibr_native.py",
+        "--kalibr-prefix",
+        "/opt/orbvi-calibration/kalibr/install/lib/python3.10/site-packages",
         "--mode",
         "solve"
       ],
-      "revision": "kalibr-noetic"
+      "revision": "kalibr-rosfree"
     }
   },
   "installation": {
@@ -61,7 +61,7 @@
   },
   "vins": {
     "library": "/opt/orbvi-calibration/lib/libhscalib_vins.so",
-    "imu_yaml": "config/vins/icm42688.yaml",
+    "imu_yaml": "engine/config/vins/icm42688.yaml",
     "revision": "hscalib-vins-v1"
   }
 }
