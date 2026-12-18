@@ -69,8 +69,13 @@ def stub_bin(root: Path) -> Path:
 
 
 def run_adapter(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    # The engine runs the adapter in the job directory, which here is the parent of --output.
+    output = Path(args[args.index("--output") + 1]) if "--output" in args else None
+    cwd = output.parent if output is not None and output.is_absolute() else None
+    if cwd is not None:
+        cwd.mkdir(parents=True, exist_ok=True)
     return subprocess.run([sys.executable, str(ADAPTER), *args], capture_output=True, text=True,
-                          env={**os.environ, **(env or {})}, timeout=60, check=False)
+                          env={**os.environ, **(env or {})}, timeout=60, check=False, cwd=cwd)
 
 
 class FastNativeAdapterTest(unittest.TestCase):
@@ -81,6 +86,9 @@ class FastNativeAdapterTest(unittest.TestCase):
         self.job = self.root / "job"
         (self.job / "inputs").mkdir(parents=True)
         self.camera_config = self.job / "inputs" / "camera_config.yaml"
+        # Jobs snapshot the extraction config into inputs/, inside the job directory.
+        self.b_config = self.job / "inputs" / "extraction.json"
+        self.b_config.write_bytes(B_CONFIG.read_bytes())
         self.camera_config.write_text("%YAML:1.0\ncam0: {}\n", encoding="utf-8")
         self.dataset = make_dataset(self.job)
         self.serial = "job-b-0001"
@@ -91,7 +99,7 @@ class FastNativeAdapterTest(unittest.TestCase):
     def extract(self, env: dict | None = None, dataset: Path | None = None) -> subprocess.CompletedProcess:
         return run_adapter("--bin-dir", str(self.bin_dir), "--mode", "extract", "--input", str(dataset or self.dataset),
                            "--output", str(self.job / "output"), "--camera-config", str(self.camera_config),
-                           "--config", str(B_CONFIG), "--serial", self.serial, env=env)
+                           "--config", str(self.b_config), "--serial", self.serial, env=env)
 
     def test_parameters_keep_runner_keys_without_ros(self) -> None:
         config = json.loads(B_CONFIG.read_text(encoding="utf-8"))
@@ -176,13 +184,13 @@ class FastNativeAdapterTest(unittest.TestCase):
         self.assertFalse((out / "scene.json").exists())
 
     def test_extract_rejects_inconsistent_export_before_running_fast(self) -> None:
-        bad = make_dataset(self.root / "bad", point_count=999)
+        bad = make_dataset(self.job / "bad", point_count=999)
         proc = self.extract(dataset=bad)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("B point count mismatch", proc.stderr)
         self.assertFalse((self.job / "output" / "cam0").exists())
         shutil.rmtree(self.job / "output")
-        truncated = make_dataset(self.root / "truncated")
+        truncated = make_dataset(self.job / "truncated")
         (truncated / "clouds/000.livox").write_bytes(livox(3)[:-5])
         self.assertIn("Livox point count does not match payload", self.extract(dataset=truncated).stderr)
 
@@ -211,7 +219,7 @@ class FastNativeAdapterTest(unittest.TestCase):
         (self.bin_dir / "fast_calib").unlink()  # --bin-dir alone would now fail
         proc = run_adapter("--bin-dir", str(self.bin_dir), "--fast-calib", str(other / "fast_calib"), "--mode", "extract",
                            "--input", str(self.dataset), "--output", str(self.job / "output"),
-                           "--camera-config", str(self.camera_config), "--config", str(B_CONFIG), "--serial", self.serial)
+                           "--camera-config", str(self.camera_config), "--config", str(self.b_config), "--serial", self.serial)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(f"fast_calib = {(other / 'fast_calib').resolve()}", proc.stdout)
         self.assertIn(f"fast_visualize = {(self.bin_dir / 'fast_visualize').resolve()}", proc.stdout)
