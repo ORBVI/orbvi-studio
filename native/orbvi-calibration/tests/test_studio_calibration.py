@@ -22,12 +22,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from hscalib.store import write_json
-from hscalib.progress import PhaseProgress
-from hscalib.vins_bag import BagIndex, IMU
-from hscalib.vins_quality import RULES, evaluate
-from hscalib.vins_solve import commands
-from hscalib.vins_task import run_container
+import studio_calibration  # noqa: E402,F401  puts the engine submodule on sys.path
+
+from hscalib_core.store import write_json
+from hscalib_core.progress import PhaseProgress
+from hscalib_core.vins_bag import BagIndex, IMU
+from hscalib_core.vins_quality import RULES, evaluate
+from hscalib_core.vins_solve import commands
+from hscalib_core.vins_task import run_container
 from studio_calibration.server import CalibrationHandler, CalibrationServer
 from studio_calibration.service import StudioCalibrationService
 from studio_calibration.vins_board_install import VINS_FILES, default_ssh_call, write_vins_to_board
@@ -121,7 +123,7 @@ class StudioCalibrationTest(unittest.TestCase):
                       parameters=dict(pair_id=0, timing=dict(clock='sensor', correction='none'))))
         store.finish(capture, 'succeeded', dict(capture_complete=True, artifacts=artifacts,
                      report=dict(image_timestamp_domain='realtime')))
-        with patch('hscalib.vins.tool_snapshot', return_value={}):
+        with patch('hscalib_core.vins.tool_snapshot', return_value={}):
             job = self.service.start_export_vins(dict(sn='test', capture_job_id=capture))
         self.assertEqual(job['parameters']['timing'], dict(clock='realtime', correction='none'))
         self.assertEqual(store.get(capture)['request']['parameters']['timing']['clock'], 'sensor')
@@ -157,7 +159,7 @@ class StudioCalibrationTest(unittest.TestCase):
         (self.root / 'output').mkdir()
         (self.root / 'output/0-imucam.log').write_text('Spline Coefficient Buffer Exceeded')
         request = {'tool': {'runner': {'command': ['kalibr']}}}
-        with patch('hscalib.vins_task.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'kalibr')):
+        with patch('hscalib_core.vins_task.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'kalibr')):
             with self.assertRaisesRegex(RuntimeError, '前—右.*0.bag.*时间偏移.*0-imucam.log'):
                 run_container(request, self.root, progress, 'solve')
 
@@ -555,7 +557,7 @@ class StudioCalibrationTest(unittest.TestCase):
             mac_svc.import_offline_image({"archive_path": str(bad_file), "target": "fast"})
 
     def test_guidance_live_skew_matches_sampler_policy(self) -> None:
-        from hscalib.guidance import evaluate
+        from hscalib_core.guidance import evaluate
 
         board = {"columns": 2, "rows": 2}
         corners = [[100.0, 100.0], [200.0, 100.0], [100.0, 200.0], [200.0, 200.0]]
@@ -581,7 +583,7 @@ class StudioCalibrationTest(unittest.TestCase):
         self.assertEqual(self.service._profile["a"]["max_skew_ns"], 15_000_000)
 
     def test_capture_b_accepts_livox_custom_msg_schema(self) -> None:
-        from hscalib.adapters import collect
+        from hscalib_core.adapters import collect
 
         job_dir = self.root / "cap-b-custom-msg"
         output = job_dir / "output"
@@ -625,7 +627,7 @@ class StudioCalibrationTest(unittest.TestCase):
         self.assertTrue(result["capture_complete"])
 
     def test_fast_container_tmpfs_staging_and_rewrite(self) -> None:
-        from scripts.fast_container import TMPFS_OUTPUT_ROOT, _rewrite_output_paths, _stage_tmpfs_wrapper
+        from engine.scripts.fast_container import TMPFS_OUTPUT_ROOT, _rewrite_output_paths, _stage_tmpfs_wrapper
 
         wrapper = _stage_tmpfs_wrapper(["--mode", "extract", "--output", TMPFS_OUTPUT_ROOT], "/host/out")
         self.assertEqual(wrapper[0], "-c")

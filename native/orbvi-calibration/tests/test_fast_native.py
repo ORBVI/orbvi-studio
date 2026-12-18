@@ -14,19 +14,21 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
-for entry in (ROOT, SCRIPTS):
+ENGINE_SCRIPTS = ROOT / "engine" / "scripts"
+for entry in (ROOT, SCRIPTS, ENGINE_SCRIPTS):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
+import studio_calibration  # noqa: E402,F401  puts the engine submodule on sys.path
 import fast_native  # noqa: E402
 import stage_fast_native  # noqa: E402
-from hscalib.adapters import collect  # noqa: E402
+from hscalib_core.adapters import collect  # noqa: E402
 from studio_calibration import docker_runtime, service as service_module  # noqa: E402
 from studio_calibration.docker_runtime import SolverRuntimeManager, binary_architectures, native_command_state  # noqa: E402
 from studio_calibration.service import StudioCalibrationService  # noqa: E402
 
 B_CONFIG = ROOT / "config" / "4vl-b-extraction.json"
-ADAPTER = SCRIPTS / "fast_native.py"
+ADAPTER = ENGINE_SCRIPTS / "fast_native.py"
 
 
 def livox(count: int, timebase: int = 1_000) -> bytes:
@@ -440,7 +442,7 @@ class FastNativeRuntimeTest(unittest.TestCase):
         solve = svc._tools["tools"]["solve_b"]["command"]
         self.assertEqual(solve[2:4], ["--rig-calib", str(self.bin_dir / "rig_calib")])
         # Explicit absolute paths let the job snapshot freeze each binary's SHA-256.
-        from hscalib.jobs import tool_snapshot
+        from hscalib_core.jobs import tool_snapshot
         frozen = tool_snapshot(svc._tools, "solve_b")["command_file_sha256"]
         self.assertIn(str(self.bin_dir / "rig_calib"), frozen)
         self.assertIn(str(self.bin_dir / "fast_visualize"), frozen)
@@ -449,19 +451,24 @@ class FastNativeRuntimeTest(unittest.TestCase):
         self.assertIn("--image", svc._tools["tools"]["extract_b"]["command"])
 
     def test_tools_json_relative_bin_dir_is_resolved(self) -> None:
-        tools_file = self.root / "stage" / "tools.json"
-        tools_file.write_text(json.dumps({"tools": {
-            kind: {"command": ["python3", "scripts/fast_native.py", "--bin-dir", "bin", "--mode", mode]}
-            for kind, mode in (("extract_b", "extract"), ("solve_b", "solve"))}}), encoding="utf-8")
-        config = self.root / "config.json"
-        config.write_text(json.dumps({"tools_file": str(tools_file)}), encoding="utf-8")
-        with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
-            svc = StudioCalibrationService(self.root / "svc", config, auto_worker=False, host_os="windows", host_arch="arm64")
-        command = svc._tools["tools"]["extract_b"]["command"]
-        self.assertEqual(command[1], str(ADAPTER))
-        self.assertEqual(command[3], str(self.bin_dir.resolve()))
-        with patch.object(docker_runtime, "find_docker_executable", return_value=None):
-            self.assertEqual(svc.runtime_check(force=True)["solvers"]["fast"]["backend"], "native")
+        # engine/scripts/... is the current spelling; scripts/... is kept for tools.json files
+        # written before the engine moved into the submodule.
+        for index, script in enumerate(("engine/scripts/fast_native.py", "scripts/fast_native.py")):
+            with self.subTest(script=script):
+                tools_file = self.root / "stage" / "tools.json"
+                tools_file.write_text(json.dumps({"tools": {
+                    kind: {"command": ["python3", script, "--bin-dir", "bin", "--mode", mode]}
+                    for kind, mode in (("extract_b", "extract"), ("solve_b", "solve"))}}), encoding="utf-8")
+                config = self.root / "config.json"
+                config.write_text(json.dumps({"tools_file": str(tools_file)}), encoding="utf-8")
+                with patch.object(service_module, "BUNDLED_FAST_BIN_DIR", self.root / "absent"):
+                    svc = StudioCalibrationService(self.root / f"svc{index}", config, auto_worker=False,
+                                                   host_os="windows", host_arch="arm64")
+                command = svc._tools["tools"]["extract_b"]["command"]
+                self.assertEqual(command[1], str(ADAPTER.resolve()))
+                self.assertEqual(command[3], str(self.bin_dir.resolve()))
+                with patch.object(docker_runtime, "find_docker_executable", return_value=None):
+                    self.assertEqual(svc.runtime_check(force=True)["solvers"]["fast"]["backend"], "native")
 
 
 if __name__ == "__main__":

@@ -48,6 +48,8 @@ jobs:
           token: ${{ secrets.LICHTBLICK_GITHUB_TOKEN }}
           ref: ${{ github.event.inputs.branch }}
           fetch-depth: 0
+          # native/orbvi-calibration/engine (ORBVI/hscalib-engine) is bundled into the app.
+          submodules: true
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

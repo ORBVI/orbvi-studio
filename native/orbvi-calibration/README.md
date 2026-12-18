@@ -1,6 +1,23 @@
 # ORBVI Studio 4VL Calibration Service
 
-Standalone local calibration backend for ORBVI Studio, reusing the verified `hscalib` engine from `mes-server` without PostgreSQL, NAS, or MES station login dependencies.
+Standalone local calibration backend for ORBVI Studio. The calibration job engine (`hscalib_core`) comes from
+the [ORBVI/hscalib-engine](https://github.com/ORBVI/hscalib-engine) git submodule in `engine/`, the same
+engine the factory calibration stations run; `studio_calibration/` is Studio's own service layer on top of it
+(no PostgreSQL, NAS, or station login).
+
+## Engine submodule
+
+```bash
+git submodule update --init native/orbvi-calibration/engine   # or clone with --recurse-submodules
+```
+
+- Do not edit files under `engine/`: change ORBVI/hscalib-engine through a pull request, then move the
+  submodule pin here (`git -C native/orbvi-calibration/engine checkout <commit>` and commit the `engine` change).
+  `tests/test_engine_submodule.py` rejects vendored copies and local edits; CI also checks that the pinned
+  commit is on hscalib-engine `main`.
+- `import studio_calibration` puts `engine/` on `sys.path` and on `PYTHONPATH` for worker and job subprocesses.
+- Studio passes its own capture settings per job (`allow_stream_gaps`, station A 2 Hz / 600 groups / 1 GiB
+  sampling); the engine defaults are the factory ones.
 
 ## Features
 
@@ -22,7 +39,7 @@ See `config/tools.example.json` for the native tool configuration template (`sdk
 ## Native FAST (Station B) without ROS or Docker
 
 Station B extraction (`extract_b`) and joint solve (`solve_b`) run on the host through
-`scripts/fast_native.py`, a standard-library-only adapter that replaces the Docker image's
+`engine/scripts/fast_native.py`, a standard-library-only adapter that replaces the Docker image's
 `runner.py` (no rosbag, roscore or rosparam). It needs three ROS-free FAST-Calib2 executables in
 one directory:
 
@@ -47,7 +64,7 @@ codes; the only difference is that no `output/capture.bag` is written.
   `python` in place of `python3`.
 - If the native tools are missing, are not executable, or are built for another CPU architecture,
   the runtime status reports `native_issue` and uses the imported offline Docker image
-  (`scripts/fast_container.py`). The UI shows the reason as a warning, or as part of the error when
+  (`engine/scripts/fast_container.py`). The UI shows the reason as a warning, or as part of the error when
   Docker is unavailable too.
 - `stage/fast-native.json` (written by the staging script) supplies the revision shown in the UI
   and marks stub builds, which the UI flags as not a real calibration.
@@ -88,7 +105,7 @@ codes, which lets you exercise the UI flow, but their output is not a calibratio
 `FAST_STUB_FAIL_CAMERAS=cam1`, `FAST_STUB_SOLVE_EXIT=6`, `FAST_STUB_VISUALIZE_EXIT=1`. Packaging
 refuses a stub stage unless `ORBVI_ALLOW_FAST_STUB=1` is set.
 
-Tests: `python3 -m pytest native/orbvi-calibration/tests` (the native path is covered in `tests/test_fast_native.py`).
+Tests: `cd native/orbvi-calibration && python3 -m pytest tests engine/tests` (the native path is covered in `tests/test_fast_native.py`; `engine/tests` is the shared engine suite).
 
 Verified on macOS arm64 with FAST-Calib2 `rosfree` binaries built against Homebrew PCL 1.15, Ceres
 and `opencv@4`. Staging relocated 188 dylibs, and the stage is about 290 MB.

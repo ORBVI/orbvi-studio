@@ -32,6 +32,8 @@ jobs:
           ref: main
           # Full history is required for the ancestry-based duplicate-release detection below.
           fetch-depth: 0
+          # native/orbvi-calibration/engine (ORBVI/hscalib-engine) is bundled into the app.
+          submodules: true
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

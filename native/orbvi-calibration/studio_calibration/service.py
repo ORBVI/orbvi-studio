@@ -14,16 +14,17 @@ import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from hscalib import guidance
-from hscalib.b_positions import target as b_target
-from hscalib.installation import archive_directory, archive_status, launch_install, list_archives, prepare as prepare_install
-from hscalib.jobs import create_job, freeze_a, tool_snapshot
-from hscalib.preview import ROLES, image_path as preview_image_path, snapshot as preview_snapshot
-from hscalib.server import worker_locked
-from hscalib.store import Store, job_id, now, read_json, sha256, write_json
-from hscalib.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
-from hscalib.vins_quality import evaluate as evaluate_vins
+from hscalib_core import guidance
+from hscalib_core.b_positions import target as b_target
+from hscalib_core.installation import archive_directory, archive_status, launch_install, list_archives, prepare as prepare_install
+from hscalib_core.jobs import create_job, freeze_a, tool_snapshot
+from hscalib_core.preview import ROLES, image_path as preview_image_path, snapshot as preview_snapshot
+from hscalib_core.store import Store, job_id, now, read_json, sha256, write_json
+from hscalib_core.worker import worker_locked
+from hscalib_core.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
+from hscalib_core.vins_quality import evaluate as evaluate_vins
 
+from . import BUNDLE_ROOT, ENGINE_ROOT
 from .docker_runtime import (
     SOLVER_GROUPS,
     SolverRuntimeManager,
@@ -36,10 +37,13 @@ from .docker_runtime import (
 )
 from .vins_board_install import DEFAULT_BOARD_VINS_DIR, load_vins_board_receipt, write_vins_to_board
 
-BUNDLE_ROOT = Path(__file__).resolve().parent.parent
-FAST_NATIVE_SCRIPT_PATH = BUNDLE_ROOT / "scripts" / "fast_native.py"
+FAST_NATIVE_SCRIPT_PATH = ENGINE_ROOT / "scripts" / "fast_native.py"
 # Where scripts/stage_fast_native.py puts fast_calib / rig_calib / fast_visualize.
 BUNDLED_FAST_BIN_DIR = BUNDLE_ROOT / "stage" / "bin"
+# Desktop station A sampling (the engine's factory default is 5 Hz with no quota): 2 Hz with
+# 600 groups / 1 GiB covers 5-9 min of capture while keeping recordings small, which lowers
+# the MCAP CRC read-error risk seen on desktop hosts.
+STUDIO_A_SAMPLING = {"sample_rate_hz": 2, "sample_max_groups": 600, "sample_max_bytes": 1024 * 1024 * 1024}
 DEFAULT_PROFILE_PATH = BUNDLE_ROOT / "config" / "4vl-calibration-profile.json"
 DEFAULT_B_CONFIG_PATH = BUNDLE_ROOT / "config" / "4vl-b-extraction.json"
 DEFAULT_IMU_YAML_PATH = BUNDLE_ROOT / "config" / "vins" / "icm42688.yaml"
@@ -78,9 +82,10 @@ def _resolve_relative_path(raw: str, base: Path) -> str:
     resolved = (base / candidate).resolve()
     if resolved.exists():
         return str(resolved)
-    bundle_resolved = (BUNDLE_ROOT / candidate).resolve()
-    if bundle_resolved.exists():
-        return str(bundle_resolved)
+    for root in (BUNDLE_ROOT, ENGINE_ROOT):
+        bundle_resolved = (root / candidate).resolve()
+        if bundle_resolved.exists():
+            return str(bundle_resolved)
     return str(resolved)
 
 
@@ -114,8 +119,11 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
                         continue
                     if index > 0 and isinstance(token, str) and (token.endswith(".py") or "/" in token) and not token.startswith("-"):
                         candidate = Path(token)
-                        if not candidate.is_absolute() and (BUNDLE_ROOT / candidate).is_file():
-                            resolved_cmd.append(str((BUNDLE_ROOT / candidate).resolve()))
+                        # Engine scripts moved to engine/scripts; older tools.json files still say scripts/...
+                        bundled = next((root / candidate for root in (BUNDLE_ROOT, ENGINE_ROOT)
+                                        if not candidate.is_absolute() and (root / candidate).is_file()), None)
+                        if bundled is not None:
+                            resolved_cmd.append(str(bundled.resolve()))
                             continue
                         if not candidate.is_absolute() and (base / candidate).is_file():
                             resolved_cmd.append(str((base / candidate).resolve()))
@@ -151,7 +159,7 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
 
 
 class StudioCalibrationService:
-    """Self-contained 4VL calibration coordinator backed by hscalib."""
+    """Self-contained 4VL calibration coordinator backed by hscalib-engine."""
 
     def __init__(
         self,
@@ -188,10 +196,10 @@ class StudioCalibrationService:
         if worker_locked(self.store):
             return
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(BUNDLE_ROOT)
+        env["PYTHONPATH"] = os.pathsep.join((str(ENGINE_ROOT), str(BUNDLE_ROOT)))
         with (self.data_root / "worker.log").open("ab") as log:
             self._worker_process = subprocess.Popen(
-                [sys.executable, "-m", "hscalib", "worker", "--data", str(self.store.root)],
+                [sys.executable, "-m", "hscalib_core", "worker", "--data", str(self.store.root)],
                 cwd=str(BUNDLE_ROOT),
                 env=env,
                 stdout=log,
@@ -257,8 +265,8 @@ class StudioCalibrationService:
         if not isinstance(tool_entries, dict):
             return
         prefer_native = self.runtime.host_os == "linux"
-        fast_script = str((BUNDLE_ROOT / "scripts" / "fast_container.py").resolve())
-        kalibr_script = str((BUNDLE_ROOT / "scripts" / "kalibr_container.py").resolve())
+        fast_script = str((ENGINE_ROOT / "scripts" / "fast_container.py").resolve())
+        kalibr_script = str((ENGINE_ROOT / "scripts" / "kalibr_container.py").resolve())
 
         fast_img = docker_images.get("fast")
         if isinstance(fast_img, dict) and fast_img.get("id"):
@@ -696,6 +704,7 @@ class StudioCalibrationService:
                 "square_mm": a_cfg["square_mm"],
                 "max_skew_ns": a_cfg.get("max_skew_ns", 0),
                 "allow_stream_gaps": data.get("allow_stream_gaps", True),
+                **STUDIO_A_SAMPLING,
             }
             if data.get("supplement_of"):
                 payload["supplement_of"] = data["supplement_of"]

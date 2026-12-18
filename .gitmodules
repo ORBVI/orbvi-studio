@@ -1,0 +1,3 @@
+[submodule "native/orbvi-calibration/engine"]
+	path = native/orbvi-calibration/engine
+	url = https://github.com/ORBVI/hscalib-engine.git

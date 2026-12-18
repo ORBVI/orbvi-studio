@@ -8,7 +8,7 @@
     "extract_b": {
       "command": [
         "python3",
-        "scripts/fast_native.py",
+        "engine/scripts/fast_native.py",
         "--fast-calib",
         "stage/bin/fast_calib",
         "--visualize",
@@ -21,7 +21,7 @@
     "solve_b": {
       "command": [
         "python3",
-        "scripts/fast_native.py",
+        "engine/scripts/fast_native.py",
         "--rig-calib",
         "stage/bin/rig_calib",
         "--visualize",
@@ -34,7 +34,7 @@
     "export_vins": {
       "command": [
         "/usr/bin/python3",
-        "scripts/kalibr_container.py",
+        "engine/scripts/kalibr_container.py",
         "--image",
         "sha256:REPLACE_WITH_KALIBR_IMAGE_ID",
         "--mode",
@@ -45,7 +45,7 @@
     "solve_vins": {
       "command": [
         "/usr/bin/python3",
-        "scripts/kalibr_container.py",
+        "engine/scripts/kalibr_container.py",
         "--image",
         "sha256:REPLACE_WITH_KALIBR_IMAGE_ID",
         "--mode",

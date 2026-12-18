@@ -9,6 +9,30 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  calibration:
+    name: calibration (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - name: Engine pin is published on hscalib-engine main
+        working-directory: native/orbvi-calibration/engine
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Studio calibration and shared engine tests
+        working-directory: native/orbvi-calibration
+        run: python -m pytest -q tests engine/tests
+
   test:
     runs-on: ${{ matrix.os }}
 
@@ -93,6 +117,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - uses: actions/setup-node@v7
         with:

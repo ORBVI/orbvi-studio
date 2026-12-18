@@ -2,7 +2,7 @@
 """Automatic solver runtime preflight and offline Docker image import manager.
 
 Solver selection policy (automatic, non-selectable):
-- FAST-Calib2 (station B): every OS prefers the ROS-free native tools (``scripts/fast_native.py``
+- FAST-Calib2 (station B): every OS prefers the ROS-free native tools (``engine/scripts/fast_native.py``
   plus ``fast_calib`` / ``rig_calib`` / ``fast_visualize``) and falls back to local Docker.
 - Kalibr (VINS): Ubuntu / Linux prefers native host tools; macOS / Windows use local Docker.
 Docker images are imported strictly from offline archives (`docker load`); online pulls are disabled.
@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from hscalib.docker_tools import (
+from hscalib_core.docker_tools import (
     cleanup_managed_containers,
     docker_command,
     docker_env,

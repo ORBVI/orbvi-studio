@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hscalib.store import parse_json
+from hscalib_core.store import parse_json
 
 from .service import StudioCalibrationService
 

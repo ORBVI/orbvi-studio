@@ -49,7 +49,10 @@ function makeElectronBuilderConfig(params) {
             from: calibrationDir,
             to: "orbvi-calibration",
             filter: [
-              "hscalib/**/*.py",
+              // Calibration engine: git submodule ORBVI/hscalib-engine (git submodule update --init).
+              "engine/hscalib_core/**/*.py",
+              "engine/scripts/**/*.py",
+              "engine/LICENSE",
               "studio_calibration/**/*.py",
               "scripts/**/*.py",
               "config/**/*",
