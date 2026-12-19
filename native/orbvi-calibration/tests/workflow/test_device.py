@@ -27,7 +27,7 @@ def test_read_preserves_existing_identity_and_calibration_baseline(tmp_path, mon
     assert result["active_device_sn"] == "f0dc35c3ba8695ef"
     baseline = store.root / "baselines" / result["baseline_id"]
     calibration = baseline / "calibration.json"
-    assert calibration.read_text() == snapshot()["calibration_json"]
+    assert calibration.read_text(encoding="utf-8") == snapshot()["calibration_json"]
     manifest = read_json(baseline / "manifest.json")
     assert manifest["files"]["calibration.json"]["sha256"] == sha256(calibration)
     assert manifest["calibration_hash"] == "existing-camera-hash"

@@ -14,7 +14,7 @@ class LiteInstallPackageTests(unittest.TestCase):
 
     def test_package_binds_model_serial_and_exact_camera_bytes(self):
         prepare_install_package({'sn': 'device-1'}, self.directory)
-        packet = json.loads((self.directory / 'camera-install.json').read_text())
+        packet = json.loads((self.directory / 'camera-install.json').read_text(encoding="utf-8"))
         manifest = packet['manifest']
         canonical = json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
         camera = (self.directory / 'camera_config.yaml').read_bytes()

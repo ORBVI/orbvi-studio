@@ -198,7 +198,7 @@ class StagingTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             stage_fast_native.stage_fast_native(Path(tmp), source=None, stub=True, revision="", search_dirs=[],
                                                 python=sys.executable, target=host)
-            self.assertEqual(json.loads((Path(tmp) / "fast-native.json").read_text())["target"], host)
+            self.assertEqual(json.loads((Path(tmp) / "fast-native.json").read_text(encoding="utf-8"))["target"], host)
 
     def test_msvc_runtime_is_bundled_even_though_system32_has_it(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -159,7 +159,7 @@ def prepare(store, settings, b_id, host, port):
             write_json(sources/(label+'-job.json'),job)
         for src,dst in [(camera,files/'camera_config.yaml'),(a_report,sources/'tscm_report.json'),(b_report,sources/'report.json')]:
             shutil.copyfile(src,dst);require(sha256(src)==sha256(dst),'归档复制校验失败')
-        parsed=v.parse_opencv_yaml(camera.read_text());cameras=[]
+        parsed=v.parse_opencv_yaml(camera.read_text(encoding="utf-8"));cameras=[]
         for bind in sorted(parsed['camera_bindings'],key=lambda x:x['calibration_key']):
             key=bind['calibration_key'];index=int(key[-1]);intr=parsed[key]['data'];pose=parsed['Twc'+str(index)]['data']
             require((bind['camera_id'],bind['role'])==((3,2,4,5)[index],ROLES[index]),'相机绑定不符')
@@ -198,7 +198,7 @@ def prepare(store, settings, b_id, host, port):
             original=artifact(store,b,f'cam{index}_livo2.yaml')
             target=lidar_dir/f'cam{index}_multi_calib_result.txt';shutil.copyfile(original,target)
             # Same Rcl/Pcl native format, same units; only its contracted destination name changes.
-        contents={str(p.relative_to(files)):p.read_text(encoding='utf-8') for p in files.rglob('*') if p.is_file()}
+        contents={p.relative_to(files).as_posix():p.read_text(encoding='utf-8') for p in files.rglob('*') if p.is_file()}
         manifest={'schema_version':'orbvi-calibration-manifest-v1','device_sn':b['sn'],'device_model':'orbvi-4vl',
             'platform':'rk3588','package_kind':'full_4vl','depends_on_camera_hash':'',
             'files':[{'path':p,'sha256':hashlib.sha256(contents[p].encode()).hexdigest()} for p in sorted(contents)],
@@ -228,7 +228,7 @@ def prepare(store, settings, b_id, host, port):
             'validator_sha256':sha256(Path(settings['format_dir'])/'validate_master.py'),
             'schema_sha256':sha256(Path(settings['format_dir'])/'orbvi-calibration-master-v1.schema.json')}
         write_json(directory/'receipt.json',receipt)
-        entries=[{'path':str(p.relative_to(directory)),'sha256':sha256(p),'bytes':p.stat().st_size}
+        entries=[{'path':p.relative_to(directory).as_posix(),'sha256':sha256(p),'bytes':p.stat().st_size}
                  for p in sorted(directory.rglob('*')) if p.is_file()]
         write_json(directory/'archive-manifest.json',{'created':now(),'files':entries,'raw_recordings':'retained in original store; sources/station-*-job.json records paths and SHA'})
         return directory,receipt
@@ -333,7 +333,7 @@ def archive_status(settings, ident):
     progress=[]
     path=directory/'install/progress.jsonl'
     if path.is_file():
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             try:progress.append(json.loads(line))
             except ValueError:pass
     return {**receipt,'state':state,'archive':str(directory),'detail':detail,'progress':progress[-20:]}

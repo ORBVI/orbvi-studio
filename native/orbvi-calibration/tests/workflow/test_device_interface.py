@@ -27,7 +27,7 @@ def test_engine_does_not_link_the_sdk():
 
 def test_interface_document_covers_every_backend_operation():
     from pathlib import Path
-    text = (Path(__file__).resolve().parents[2] / "docs/device-interface.md").read_text()
+    text = (Path(__file__).resolve().parents[2] / "docs/device-interface.md").read_text(encoding="utf-8")
     for name in ("capture", "guidance_replay", "image_index", "export_selected", "export_b",
                  "device_sn", "device_read", "solve_dataset", "probe", "install", "hscalib_vins"):
         assert name in text, name

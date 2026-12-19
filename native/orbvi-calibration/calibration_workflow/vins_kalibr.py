@@ -14,7 +14,7 @@ from hscalib_core.vins_solve import save, solve_bag
 
 def solve(source, kalibr, opencv_version=None):
     """Job step: solve every exported bag with its own parameter set (``parameters.solve``)."""
-    request = json.loads(source.read_text())
+    request = json.loads(source.read_text(encoding="utf-8"))
     root = source.parent
     out = root / 'output'
     progress = root / 'solve-progress.json'
@@ -27,7 +27,7 @@ def solve(source, kalibr, opencv_version=None):
         bag.symlink_to(root / 'inputs' / bag.name)
 
         def report(stage, pair=pair):
-            state = json.loads(progress.read_text())
+            state = json.loads(progress.read_text(encoding="utf-8"))
             state.update(vins_pair_id=pair, vins_stage=stage, updated_unix_ms=round(time.time() * 1000))
             save(progress, state)
             print(f'pair {pair}: {stage}', flush=True)

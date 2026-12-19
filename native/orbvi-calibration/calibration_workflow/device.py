@@ -68,7 +68,7 @@ def _control(store, config, data, write, host, port):
         state = read_json(directory / "snapshot.json")
         raw = state.get("calibration_json")
         if raw:
-            (directory / "calibration.json").write_text(raw, encoding="utf-8")
+            (directory / "calibration.json").write_text(raw, encoding="utf-8", newline="")
         calibration = json.loads(raw) if raw else {}
         manifest = {"created": now(), "host": host, "port": port, "sdk": tool,
                     "before": state.get("before"), "device_sn": state["device_sn"],
@@ -91,14 +91,14 @@ def usb_devices(root=Path("/sys/bus/usb/devices")):
         return found
     for path in sorted(Path(root).iterdir()):
         try:
-            label = (path / "product").read_text().strip()
+            label = (path / "product").read_text(encoding="utf-8").strip()
             if "ORBVI" not in label.upper():
                 continue
-            serial = (path / "serial").read_text().rstrip("\n")
+            serial = (path / "serial").read_text(encoding="utf-8").rstrip("\n")
             if not serial:
                 continue
-            found.append({"label": label, "usb": {"vendor_id": int((path / "idVendor").read_text(), 16),
-                "product_id": int((path / "idProduct").read_text(), 16), "serial_number": serial,
+            found.append({"label": label, "usb": {"vendor_id": int((path / "idVendor").read_text(encoding="utf-8"), 16),
+                "product_id": int((path / "idProduct").read_text(encoding="utf-8"), 16), "serial_number": serial,
                 "sysfs_device_path": str(path.resolve())}})
         except (OSError, ValueError):
             continue
@@ -127,7 +127,7 @@ def usb_control(store, config, data):
         raw = state.get("calibration_json", "")
         calibration = json.loads(raw) if raw else {}
         if raw:
-            (directory / "calibration.json").write_text(raw, encoding="utf-8")
+            (directory / "calibration.json").write_text(raw, encoding="utf-8", newline="")
         write_json(directory / "manifest.json", {"created": now(), "model": "4V Lite", "connection": endpoint,
             "sdk": tool, "device_sn": state["device_sn"], "active_device_sn": state["active_device_sn"],
             "scope": "SDK calibration parameter snapshot; original YAML bytes are not included",

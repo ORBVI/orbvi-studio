@@ -63,6 +63,11 @@ def make_dataset(root: Path, *, cameras=(0, 1, 2, 3), counts=(3, 4), point_count
     return dataset
 
 
+def tool(bin_dir: Path, name: str) -> Path:
+    """A stub tool as this host names it (fast_calib, or fast_calib.cmd on Windows)."""
+    return fast_native.tool_path(bin_dir, name)
+
+
 def stub_bin(root: Path) -> Path:
     bin_dir = root / "stage" / "bin"
     stage_fast_native.write_stub_tools(bin_dir, python=sys.executable)
@@ -199,7 +204,7 @@ class FastNativeAdapterTest(unittest.TestCase):
         proc = self.extract(env={"FAST_STUB_VISUALIZE_EXIT": "1"})
         self.assertEqual(proc.returncode, 1)
         self.assertIn("fast_visualize exited 1", proc.stderr)
-        (self.bin_dir / "rig_calib").unlink()
+        tool(self.bin_dir, "rig_calib").unlink()
         solve = run_adapter("--bin-dir", str(self.bin_dir), "--mode", "solve", "--input", "x", "--output",
                             str(self.root / "o"), "--serial", "s")
         self.assertEqual(solve.returncode, 1)
@@ -217,14 +222,14 @@ class FastNativeAdapterTest(unittest.TestCase):
     def test_explicit_tool_paths_override_bin_dir(self) -> None:
         other = self.root / "other-bin"
         stage_fast_native.write_stub_tools(other, python=sys.executable)
-        (self.bin_dir / "fast_calib").unlink()  # --bin-dir alone would now fail
-        proc = run_adapter("--bin-dir", str(self.bin_dir), "--fast-calib", str(other / "fast_calib"), "--mode", "extract",
+        tool(self.bin_dir, "fast_calib").unlink()  # --bin-dir alone would now fail
+        proc = run_adapter("--bin-dir", str(self.bin_dir), "--fast-calib", str(tool(other, "fast_calib")), "--mode", "extract",
                            "--input", str(self.dataset), "--output", str(self.job / "output"),
                            "--camera-config", str(self.camera_config), "--config", str(self.b_config), "--serial", self.serial)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(f"fast_calib = {(other / 'fast_calib').resolve()}", proc.stdout)
-        self.assertIn(f"fast_visualize = {(self.bin_dir / 'fast_visualize').resolve()}", proc.stdout)
-        missing = run_adapter("--rig-calib", str(other / "nope"), "--visualize", str(other / "fast_visualize"),
+        self.assertIn(f"fast_calib = {tool(other, 'fast_calib').resolve()}", proc.stdout)
+        self.assertIn(f"fast_visualize = {tool(self.bin_dir, 'fast_visualize').resolve()}", proc.stdout)
+        missing = run_adapter("--rig-calib", str(other / "nope"), "--visualize", str(tool(other, "fast_visualize")),
                               "--mode", "solve", "--input", "x", "--output", str(self.root / "o"), "--serial", "s")
         self.assertEqual(missing.returncode, 1)
         self.assertIn("native tool rig_calib not found", missing.stderr)
@@ -263,7 +268,8 @@ class FastNativeAdapterTest(unittest.TestCase):
         self.assertEqual(collect(request, job, 3)["solver_status"], "failed")
 
     def test_tool_lookup_and_library_environment(self) -> None:
-        self.assertEqual(fast_native.tool_path(self.bin_dir, "fast_calib"), self.bin_dir / "fast_calib")
+        expected = self.bin_dir / ("fast_calib.cmd" if os.name == "nt" else "fast_calib")
+        self.assertEqual(fast_native.tool_path(self.bin_dir, "fast_calib"), expected)
         (self.bin_dir.parent / "lib").mkdir()
         env = fast_native.tool_environment(self.bin_dir)
         key = "PATH" if os.name == "nt" else ("DYLD_FALLBACK_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
@@ -355,6 +361,8 @@ def minimal_pe(imports: list[str], delay: list[str] = (), machine: int = 0x8664)
     return bytes(header) + bytes(blob)
 
 
+@unittest.skipIf(os.name == "nt", "simulates each host with POSIX stub tools and executes them; "
+                 "the Windows target is checked from POSIX hosts with host_os='windows'")
 class FastNativeRuntimeTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = TemporaryDirectory()
@@ -480,7 +488,7 @@ class FastNativeRuntimeTest(unittest.TestCase):
             self.assertFalse(ready)
             self.assertIn("fast_calib 无法启动", issue)
             self.assertIn("libpcl_common.so.1.14", issue)
-        self.assertEqual(calls.read_text().count("x"), 1)  # cached per file and modification time
+        self.assertEqual(calls.read_text(encoding="utf-8").count("x"), 1)  # cached per file and modification time
         # An ordinary non-zero exit (usage error) means the program started.
         self.assertIsNone(solver_runtime._loader_failure(2, "usage: fast_calib --params <params.json>"))
         self.assertIsNone(solver_runtime._loader_failure(-6, "terminate called after throwing an instance"))

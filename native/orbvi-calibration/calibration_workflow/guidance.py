@@ -288,10 +288,10 @@ def seeded_records(request):
 
 @lru_cache(maxsize=32)
 def _seed_records(records_path, index_path, records_mtime, index_mtime):
-    index = parse_json(Path(index_path).read_text())
+    index = parse_json(Path(index_path).read_text(encoding="utf-8"))
     archived = {r: set(index["roles"][r]["timestamps_ns"]) for r in ROLES}
     result = []
-    for line in Path(records_path).read_text().splitlines():
+    for line in Path(records_path).read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = parse_json(line)
             row["archived_roles"] = [r for r, v in row["views"].items() if str(v["timestamp_ns"]) in archived[r]]
@@ -318,7 +318,7 @@ def live_snapshot(store, job):
     directory = store.directory(job["id"]) / "guidance"
     latest = directory / "latest.json"
     if latest.exists():
-        record = parse_json(latest.read_text())
+        record = parse_json(latest.read_text(encoding="utf-8"))
     else:
         records = tail_records(directory / "detections.jsonl")
         record = records[-1] if records else None
@@ -332,7 +332,7 @@ def live_snapshot(store, job):
             except KeyError:
                 pass
     status = directory / "status.json"
-    detector = parse_json(status.read_text()) if status.exists() else None
+    detector = parse_json(status.read_text(encoding="utf-8")) if status.exists() else None
     if detector and "recent_rate_hz" not in detector:
         rows = tail_records(directory / "detections.jsonl")
         if len(rows)>1:

@@ -112,7 +112,7 @@ def artifacts(directory, skip=()):
             continue
         if path.is_file():
             require(path.resolve().is_relative_to(directory.resolve()) and not path.is_symlink(), "产物路径越界")
-            files.append({"path": str(path.relative_to(directory)), "sha256": sha256(path), "bytes": path.stat().st_size})
+            files.append({"path": path.relative_to(directory).as_posix(), "sha256": sha256(path), "bytes": path.stat().st_size})
     return files
 
 

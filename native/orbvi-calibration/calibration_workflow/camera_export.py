@@ -66,7 +66,7 @@ def export(request, directory):
         if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
             raise ValueError("导出资产路径越界")
         if path.is_file():
-            files.append({"path": str(path.relative_to(output)), "bytes": path.stat().st_size, "sha256": sha256(path)})
+            files.append({"path": path.relative_to(output).as_posix(), "bytes": path.stat().st_size, "sha256": sha256(path)})
     write_json(output / "camera-export.json", {"schema_version": "hscalib-camera-export-v1",
         "model": request["model"], "device_model": "orbvi-4v-lite", "device_sn": request["sn"],
         "platform": "x5", "a_dependency": request["a_dependency"], "sdk": request["tool"],

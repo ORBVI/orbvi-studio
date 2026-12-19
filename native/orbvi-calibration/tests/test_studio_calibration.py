@@ -4,6 +4,7 @@
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -27,6 +28,9 @@ from calibration_workflow.store import write_json
 from calibration_workflow.progress import PhaseProgress
 from hscalib_core.vins_bag import BagIndex
 from calibration_workflow.vins_export import TOPICS
+
+# Windows has no Kalibr build: readiness reports the platform instead of a missing install.
+KALIBR_UNAVAILABLE = "暂不支持 VINS 求解" if os.name == "nt" else "安装包暂未内置 Kalibr"
 from calibration_workflow.vins_quality import RULES, evaluate
 from hscalib_core.vins_solve import commands
 from calibration_workflow.vins_task import run_container as run_vins_step  # engine name for the native VINS step
@@ -146,7 +150,7 @@ class StudioCalibrationTest(unittest.TestCase):
             written.add(right, 2)
 
     def test_vins_time_padding_only_changes_imu_optimization(self) -> None:
-        params = json.loads((Path(__file__).resolve().parent.parent / 'config/vins-solve-4vl.json').read_text())
+        params = json.loads((Path(__file__).resolve().parent.parent / 'config/vins-solve-4vl.json').read_text(encoding="utf-8"))
         for pair in range(4):
             steps = dict(commands(['kalibr'], self.root / f'{pair}.bag', params))
             self.assertNotIn('--timeoffset-padding', steps['camera'])
@@ -466,13 +470,13 @@ class StudioCalibrationTest(unittest.TestCase):
         self.assertFalse(fast["ready"])
         self.assertIn("scripts/stage_fast_native.py", fast["error"])
         self.assertFalse(kalibr["ready"])
-        self.assertIn("安装包暂未内置 Kalibr", kalibr["error"])
+        self.assertIn(KALIBR_UNAVAILABLE, kalibr["error"])
 
         # Jobs are refused up front with the same message instead of failing in the worker.
         with self.assertRaises(HTTPError) as ctx:
             self._post("/api/calibration/vins/solve", {"sn": "test", "export_job_ids": []})
         self.assertEqual(ctx.exception.code, 400)
-        self.assertIn("安装包暂未内置 Kalibr", json.loads(ctx.exception.read().decode("utf-8"))["error"])
+        self.assertIn(KALIBR_UNAVAILABLE, json.loads(ctx.exception.read().decode("utf-8"))["error"])
         ctx.exception.close()
 
         # A configuration that still names a removed runner script is reported, not run.
@@ -484,7 +488,7 @@ class StudioCalibrationTest(unittest.TestCase):
         self.service.update_config({"tools_file": str(legacy)})
         solvers = self.service.runtime_check(force=True)["solvers"]
         self.assertIn("不是 FAST 原生适配器", solvers["fast"]["error"])
-        self.assertIn("不是 Kalibr 作业入口", solvers["kalibr"]["error"])
+        self.assertIn(KALIBR_UNAVAILABLE if os.name == "nt" else "不是 Kalibr 作业入口", solvers["kalibr"]["error"])
 
     def test_guidance_live_skew_matches_sampler_policy(self) -> None:
         from calibration_workflow.guidance import evaluate

@@ -44,7 +44,7 @@ def test_export_then_read_images_and_imu_back(tmp_path):
     root, images, samples = dataset(tmp_path)
     vins_export.export(root, 0)
     bag = root / "output/0.bag"
-    report = json.loads((root / "output/bag-report.json").read_text())
+    report = json.loads((root / "output/bag-report.json").read_text(encoding="utf-8"))
     assert report["complete"] and report["counts"]["/stereo/left"] == 6 and report["counts"][vins_export.TOPICS["imu"]] == 40
 
     for side in ("left", "right"):

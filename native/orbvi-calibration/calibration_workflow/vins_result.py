@@ -123,7 +123,7 @@ def convert(request, root):
             text = '%YAML:1.0\n---\nmodel_type: PINHOLE\ncamera_name: camera\nimage_width: 320\nimage_height: 256\ndistortion_parameters:\n'
             text += ''.join(f'  {key}: {value:.17g}\n' for key,value in zip(('k1','k2','p1','p2'),dist))
             text += 'projection_parameters:\n'+''.join(f'  {key}: {value:.17g}\n' for key,value in zip(('fx','fy','cx','cy'),intr))
-            (directory/name).write_text(text)
+            (directory/name).write_text(text, encoding='utf-8', newline='\n')
             metrics.append(dict(name=f'pair{pair}/'+('left' if side==0 else 'right')+'/estimated_intrinsics',
                                 value=intr, generation_intrinsics=[158.,158.,160.,128.]))
         baseline = math.sqrt(sum((bodies[2*pair][i][3]-bodies[2*pair+1][i][3])**2 for i in range(3)))
@@ -158,7 +158,7 @@ def convert(request, root):
         text += f'{name}: {value:.17g}\n'
     text += f'td: {offsets[0]:.17g}\nestimate_td: 1\ng_norm: 9.81007\n'
     text += 'multiple_thread: 1\nuse_gpu: 1\nuse_gpu_acc_flow: 1\nmax_cnt: 150\nmin_dist: 30\nfreq: 10\nF_threshold: 1.0\nshow_track: 0\nshow_on_rivz: 1\nflow_back: 1\nmax_solver_time: 0.04\nmax_num_iterations: 8\nkeyframe_parallax: 10.0\nload_previous_pose_graph: 0\npose_graph_save_path: /home/orbvi/vins_config\nsave_image: 0\n'
-    (directory/'fisheye_stereo_imu_config.yaml').write_text(text)
+    (directory/'fisheye_stereo_imu_config.yaml').write_text(text, encoding='utf-8', newline='\n')
     metrics.extend(reprojection_metrics(out))
     write_json(out/'vins-report.json', dict(schema_version='hscalib-vins-result-v1', solver_status='succeeded',
         trial_quality=evaluate(metrics, out),

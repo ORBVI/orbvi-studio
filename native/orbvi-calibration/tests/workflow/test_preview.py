@@ -86,7 +86,7 @@ def test_real_sdk_extracts_four_jpeg_views(tmp_path):
     from calibration_workflow.native_sdk import SDK
     sdk = SDK(os.environ["HSCALIB_SDK_BRIDGE"])
     sdk.mcap_preview(os.environ["HSCALIB_MCAP_FIXTURE"], tmp_path)
-    view = json.loads((tmp_path / "preview.json").read_text())
+    view = json.loads((tmp_path / "preview.json").read_text(encoding="utf-8"))
     assert view["source"] == "recording" and set(view["frames"]) == set(ROLES)
     assert len({f["camera_id"] for f in view["frames"].values()}) == 4
     for frame in view["frames"].values():

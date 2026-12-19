@@ -142,7 +142,7 @@ def test_capture_guidance_snapshot_is_archived_with_attempt(tmp_path):
     front = result["guidance"]["cameras"]["front"]
     assert front["adopted"] == 1 and front["confirmed"] == 1
     assert any(a["path"] == "output/guidance-summary.json" for a in result["artifacts"])
-    saved = json.loads((out / "guidance-summary.json").read_text())
+    saved = json.loads((out / "guidance-summary.json").read_text(encoding="utf-8"))
     assert saved["archive_checked"] and "latest" not in saved
 
 

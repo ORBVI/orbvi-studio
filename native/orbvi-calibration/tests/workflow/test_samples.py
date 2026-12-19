@@ -86,12 +86,12 @@ def test_real_selected_export_preserves_jpeg_bytes_and_rejects_wrong_identity(tm
     sdk = SDK(os.environ["HSCALIB_SDK_BRIDGE"])
     recording = os.environ["HSCALIB_MCAP_FIXTURE"]
     sdk.image_index(recording, tmp_path / "index.json")
-    index = json.loads((tmp_path / "index.json").read_text())
+    index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
     selection = tmp_path / "selected.tsv"
     selection.write_text("".join(f"0\t{r}\t{IDS[r]}\t{index['roles'][r]['timestamps_ns'][0]}\n" for r in IDS))
     sdk.export_selected(recording, selection, tmp_path / "dataset")
     sdk.mcap_preview(recording, tmp_path / "preview")
-    preview = json.loads((tmp_path / "preview/preview.json").read_text())
+    preview = json.loads((tmp_path / "preview/preview.json").read_text(encoding="utf-8"))
     for role in IDS:
         expected = tmp_path / "preview" / preview["frames"][role]["file"]
         actual = tmp_path / "dataset/frames" / role / "0.jpg"

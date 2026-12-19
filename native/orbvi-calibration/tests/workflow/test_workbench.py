@@ -66,16 +66,16 @@ def test_b_freezes_camera_and_images(tmp_path):
     path, camera = b_manifest(tmp_path)
     image = tmp_path / "raw.jpg"
     image.write_bytes(b"original image")
-    m = json.loads(path.read_text())
+    m = json.loads(path.read_text(encoding="utf-8"))
     m["scenes"][0]["observations"] = [{"camera_index": 0, "image": image.name}]
     write_json(path, m)
     store = Store(tmp_path / "data")
     job = create_job(store, config([sys.executable]), {"kind": "solve_b", "sn": "../原文", "input_path": str(path)})
     frozen = store.directory(job["id"]) / "inputs"
-    m = json.loads((frozen / "manifest.json").read_text())
+    m = json.loads((frozen / "manifest.json").read_text(encoding="utf-8"))
     camera.write_bytes(b"changed")
     image.write_bytes(b"changed")
-    assert Path(m["camera_config_path"]).read_text() == "camera bytes"
+    assert Path(m["camera_config_path"]).read_text(encoding="utf-8") == "camera bytes"
     assert Path(m["scenes"][0]["observations"][0]["image"]).read_bytes() == b"original image"
 
 
@@ -120,7 +120,7 @@ def test_a_passes_only_with_matching_board_and_all_gates(tmp_path):
     directory = store.directory(request["id"])
     write_a_report(directory, request, left=.25)
     assert adapt_a(request, directory, 0)["quality_status"] == "passed"
-    report = json.loads((directory / "output/tscm_report.json").read_text())
+    report = json.loads((directory / "output/tscm_report.json").read_text(encoding="utf-8"))
     report["target"]["square_size_mm"] = 49.5
     write_json(directory / "output/tscm_report.json", report)
     with pytest.raises(ValueError, match="棋盘配置"):
@@ -152,7 +152,7 @@ def test_worker_timeout_and_persistent_recovery(tmp_path):
     job = create_job(store, tools, data)
     run_job(store, store.claim())
     assert store.get(job["id"])["status"] == "interrupted"
-    assert "started" in (store.directory(job["id"]) / "solver.log").read_text()
+    assert "started" in (store.directory(job["id"]) / "solver.log").read_text(encoding="utf-8")
     queued = create_job(store, tools, data)
     store.claim()
     reopened = Store(store.root)
@@ -287,7 +287,7 @@ def test_supplement_inherits_coverage_and_joint_solve_freezes_all_sources(tmp_pa
     solve = create_job(store, tools, {**a_data(tmp_path / "unused"), "sn": data["sn"], "clock": "sensor", "capture_job_id": second["id"]})
     assert len(solve["request"]["capture_dependency"]["sources"]) == 2
     assert solve["request"]["sample_selection"]["groups"] == 2
-    selected = json.loads(Path(solve["request"]["sample_selection"]["manifest"]).read_text())
+    selected = json.loads(Path(solve["request"]["sample_selection"]["manifest"]).read_text(encoding="utf-8"))
     assert [g["source_index"] for g in selected["groups"]] == [0, 1]
     with pytest.raises(ValueError, match="棋盘配置"):
         create_job(store, tools, {**data, "supplement_of": original["id"], "square_mm": 49})
@@ -298,7 +298,7 @@ def test_real_sdk_library_inspection_and_native_errors(tmp_path):
     from calibration_workflow.native_sdk import SDK
     sdk = SDK(os.environ["HSCALIB_SDK_BRIDGE"])
     sdk.inspect(os.environ["HSCALIB_MCAP_FIXTURE"], tmp_path / "inspection.json")
-    report = json.loads((tmp_path / "inspection.json").read_text())
+    report = json.loads((tmp_path / "inspection.json").read_text(encoding="utf-8"))
     assert report["complete"] and report["messages"] > 0
     with pytest.raises(RuntimeError, match="explicit common image clock"):
         sdk.solve_a(os.environ["HSCALIB_MCAP_FIXTURE"], tmp_path / "dataset", tmp_path / "output",
@@ -321,7 +321,7 @@ def test_real_sdk_worker_calls_library_and_preserves_error(tmp_path):
     run_job(store, store.claim())
     done = store.get(job["id"])
     assert done["status"] == "failed" and done["result"]["exit_code"] == 1
-    execution = json.loads((store.directory(job["id"]) / "execution.json").read_text())
+    execution = json.loads((store.directory(job["id"]) / "execution.json").read_text(encoding="utf-8"))
     assert execution["command"][1:3] == ["-m", "calibration_workflow.native_task"]
     assert done["request"]["tool"]["backend"] == "sdk_library"
-    assert (store.directory(job["id"]) / "solver.log").read_text().strip()
+    assert (store.directory(job["id"]) / "solver.log").read_text(encoding="utf-8").strip()

@@ -19,4 +19,4 @@ def export(root, pair):
     frames = {'left': f'pair{pair}_left', 'right': f'pair{pair}_right', 'imu': 'imu'}
     report = write_bag(out / 'dataset', out / f'{pair}.bag', TOPICS, frames, image_size=IMAGE_SIZE)
     report['camera_time'] = 'exposure_midpoint'
-    (out / 'bag-report.json').write_text(json.dumps(report, indent=2) + '\n')
+    (out / 'bag-report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8', newline='\n')

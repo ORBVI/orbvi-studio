@@ -156,7 +156,7 @@ def test_real_children_hold_worker_lock_and_stop_or_recover(tmp_path, shutdown):
     process = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[2], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     ready_files = [store.directory(ident) / "child-ready" for ident in ids]
     try:
-        assert wait_until(lambda: all(path.exists() and path.read_text() for path in ready_files))
+        assert wait_until(lambda: all(path.exists() and path.read_text(encoding="utf-8") for path in ready_files))
         if shutdown == "terminate":
             process.terminate()
             process.wait(timeout=6)
@@ -182,9 +182,9 @@ def test_real_children_hold_worker_lock_and_stop_or_recover(tmp_path, shutdown):
                 process.wait(timeout=3)
         process.stderr.close()
         for path in ready_files:
-            if path.exists() and path.read_text():
+            if path.exists() and path.read_text(encoding="utf-8"):
                 try:
-                    os.killpg(int(path.read_text()), signal.SIGTERM)
+                    os.killpg(int(path.read_text(encoding="utf-8")), signal.SIGTERM)
                 except ProcessLookupError:
                     pass
     def lock_released():

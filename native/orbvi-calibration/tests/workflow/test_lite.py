@@ -112,6 +112,7 @@ def test_usb_probe_saves_snapshot_and_rejects_wrong_device(tmp_path, monkeypatch
         control(store, config(), capture_data())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs layout: interface directories are named 2-1:1.0")
 def test_usb_enumeration_reads_parents_without_opening_video(tmp_path):
     p = tmp_path / "2-1"
     p.mkdir()

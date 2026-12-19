@@ -11,8 +11,8 @@ from calibration_workflow.vins import solve_sets
 from hscalib_core import vins_solve
 
 ROOT = Path(__file__).resolve().parents[2]
-FOUR = json.loads((ROOT / 'config' / 'vins-solve-4vl.json').read_text())
-LITE = json.loads((ENGINE_ROOT / 'examples' / 'vins' / 'lite-front-right-historical.json').read_text())
+FOUR = json.loads((ROOT / 'config' / 'vins-solve-4vl.json').read_text(encoding="utf-8"))
+LITE = json.loads((ENGINE_ROOT / 'examples' / 'vins' / 'lite-front-right-historical.json').read_text(encoding="utf-8"))
 
 
 def flag(command, name, count=1):
@@ -21,7 +21,7 @@ def flag(command, name, count=1):
 
 
 def test_studio_set_is_the_engine_reference_set_for_4vl():
-    assert FOUR == json.loads((ENGINE_ROOT / 'examples' / 'vins' / '4vl-four-directions.json').read_text())
+    assert FOUR == json.loads((ENGINE_ROOT / 'examples' / 'vins' / '4vl-four-directions.json').read_text(encoding="utf-8"))
     assert vins_solve.parameters(FOUR)
 
 
@@ -60,7 +60,7 @@ def test_job_solve_uses_each_bags_own_parameters_and_records_them(tmp_path, monk
     (root / 'solve-progress.json').write_text('{}')
     vins_kalibr.solve(root / 'job-input.json', [sys.executable, str(fake)], opencv_version='4.13.0')
 
-    results = json.loads((root / 'output' / 'kalibr-results.json').read_text())
+    results = json.loads((root / 'output' / 'kalibr-results.json').read_text(encoding="utf-8"))
     assert results['opencv_version'] == '4.13.0'
     assert results['pairs'] == [{'cam0': {'timeshift_cam_imu': 0.001}}] * 2
     assert [s['pair_id'] for s in results['solves']] == [0, 2]
@@ -71,11 +71,11 @@ def test_job_solve_uses_each_bags_own_parameters_and_records_them(tmp_path, monk
         interval_s=[32.664, 128.664], image_selection_rate_hz=15, imu_samples=3,
         measured_imu_rate_hz=pytest.approx(200.0), imu_rate_hz=pytest.approx(200.0))
     assert results['solves'][1]['optimization']['iterations'] == 2
-    calls = [json.loads(line) for line in (root / 'output' / 'calls.jsonl').read_text().splitlines()]
+    calls = [json.loads(line) for line in (root / 'output' / 'calls.jsonl').read_text(encoding="utf-8").splitlines()]
     assert [c[0] for c in calls] == ['kalibr_calibrate_cameras', 'kalibr_calibrate_imu_camera'] * 2
     assert '--bag-from-to' not in calls[1][1] and flag(calls[3][1], '--bag-from-to', 2) == ['32.664', '128.664']
     assert not (root / 'output' / '0.bag').exists() and (root / 'inputs' / '0.bag').read_bytes() == b'bag'
-    assert json.loads((root / 'solve-progress.json').read_text())['vins_pair_id'] == 2
+    assert json.loads((root / 'solve-progress.json').read_text(encoding="utf-8"))['vins_pair_id'] == 2
 
 
 def test_job_parameter_sets_cover_every_selected_bag_and_match_the_board():

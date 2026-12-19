@@ -82,7 +82,7 @@ def tree_sha256(directory):
     """One digest over every file below a directory (paths and contents), bytecode caches excluded."""
     digest = hashlib.sha256()
     for path in sorted(p for p in Path(directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"):
-        digest.update(str(path.relative_to(directory)).encode() + b"\0" + sha256(path).encode() + b"\n")
+        digest.update(path.relative_to(directory).as_posix().encode() + b"\0" + sha256(path).encode() + b"\n")
     return digest.hexdigest()
 
 
@@ -305,7 +305,7 @@ def selected_b_scenes(store, data, inputs):
                     continue
                 image = source_file(observation[image_key], path.parent)
                 try:
-                    relative = str(image.relative_to(store.directory(ident)))
+                    relative = image.relative_to(store.directory(ident)).as_posix()
                 except ValueError:
                     raise ValueError("B 停位原图不在本次提取归档内")
                 image_artifact = next((a for a in result["artifacts"] if a["path"] == relative), None)

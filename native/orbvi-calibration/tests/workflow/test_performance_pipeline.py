@@ -143,7 +143,7 @@ def test_capture_task_archives_all_rate_limited_candidates_before_solve_dedup(tm
             write_json(tmp_path/'output/image-index.json', index)
             write_json(tmp_path/'output/capture-report.json', {'sampled_groups':2})
         def export_selected(self, recording, selection, dataset):
-            for line in selection.read_text().splitlines():
+            for line in selection.read_text(encoding="utf-8").splitlines():
                 key,role,ident,stamp=line.split('\t')
                 assert ident == IDS[role]
                 target=dataset/'frames'/role/(key+'.jpg');target.parent.mkdir(parents=True,exist_ok=True)

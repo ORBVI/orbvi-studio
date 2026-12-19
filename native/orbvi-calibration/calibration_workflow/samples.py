@@ -107,7 +107,7 @@ def export_groups(sdk, recordings, groups, dataset, directory, companions=True):
         if not rows:
             continue
         selection = Path(directory) / f"selected-source-{si}.tsv"
-        selection.write_text("".join(rows))
+        selection.write_text("".join(rows), encoding="utf-8", newline="\n")
         sdk.export_selected(recording, selection, dataset)
     for role in ROLES:
         (dataset / "frames" / role).mkdir(parents=True, exist_ok=True)

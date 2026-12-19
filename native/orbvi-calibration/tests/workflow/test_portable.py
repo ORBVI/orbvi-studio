@@ -34,7 +34,7 @@ def test_terminate_group_stops_the_solver_and_its_children(tmp_path):
         time.sleep(0.05)
     terminate_group(process, force=True)
     assert process.wait(timeout=10) != 0
-    child = int(marker.read_text())
+    child = int(marker.read_text(encoding="utf-8"))
     if sys.platform != "win32":
         time.sleep(0.2)
         try:
