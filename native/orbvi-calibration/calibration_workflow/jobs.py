@@ -322,9 +322,9 @@ def selected_b_scenes(store, data, inputs):
         extractors.append(identity)
         if combined is None:
             combined = {**manifest, "scenes": []}
-        for key in ("board", "solver", "thresholds", "max_incidence_deg"):
+        for key in ("board", "solver", "thresholds", "max_incidence_deg", "T_imu_lidar"):
             if manifest.get(key) != combined.get(key):
-                raise ValueError("B 停位的板尺寸、求解配置或门限不一致")
+                raise ValueError("B 停位的板尺寸、求解配置、门限或雷达-IMU 外参不一致")
         combined["scenes"].extend(manifest["scenes"])
         dependencies.append({"job_id": ident, "sha256": artifact["sha256"], "recording_sha256": source_sha})
     if data.get("b_camera_workflow"):

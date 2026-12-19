@@ -188,7 +188,7 @@ def test_b_report_exit_mismatch_and_partial_outputs_rejected(tmp_path):
     report_path = directory / "output/run/report.json"
     report_path.parent.mkdir(parents=True)
     identity = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
-    r = {"schema_version": 1, "stage": "joint_calibration", "exit_code": 6, "passed": 0,
+    r = {"schema_version": 1, "stage": "joint_calibration", "exit_code": 6, "passed": 0, "quality_gate": "applied",
          "camera_config_path": str(directory / "inputs/camera_config.yaml"), "T_cam0_lidar": identity,
          "metrics": [{"name": "gate", "value": 2., "threshold": 1., "value_valid": 1, "passed": 0}]}
     write_json(report_path, r)
@@ -199,6 +199,23 @@ def test_b_report_exit_mismatch_and_partial_outputs_rejected(tmp_path):
     write_json(report_path, r)
     with pytest.raises(ValueError, match="缺少 cam0"):
         adapt_b({}, directory, 0)
+    # The engine judges only when asked; a B report without Studio's limits is not accepted.
+    ungated = {k: v for k, v in r.items() if k != "passed"}
+    ungated.update(quality_gate="not_requested", metrics=[{"name": "gate", "value": .1, "value_valid": 1, "gated": 0}])
+    write_json(report_path, ungated)
+    with pytest.raises(ValueError, match="未按 Studio 门限判定"):
+        adapt_b({}, directory, 0)
+
+
+def test_b_config_passes_every_engine_limit_and_the_lidar_imu_transform():
+    import json
+    from calibration_workflow import ENGINE_ROOT
+    config = json.loads((Path(__file__).resolve().parents[2] / "config/4vl-b-extraction.json").read_text(encoding="utf-8"))
+    examples = ENGINE_ROOT / "examples/fast"
+    limits = json.loads((examples / "quality-limits.json").read_text(encoding="utf-8"))["thresholds"]
+    assert set(config["thresholds"]) == set(limits)
+    assert config["thresholds"]["min_scenes"] == 12 and config["thresholds"]["max_center_rms_m"] == .02
+    assert config["T_imu_lidar"] == json.loads((examples / "mid360-lidar-imu.json").read_text(encoding="utf-8"))["T_imu_lidar"]
 
 
 def test_capture_to_a_uses_completed_recording_without_path_entry(tmp_path):

@@ -191,6 +191,8 @@ def adapt_b(request, directory, exit_code):
     if exit_code not in (0, 6):
         return {"solver_status": "failed", "quality_status": "not_evaluated", "report": report,
                 "metrics": report.get("metrics", []), "failure_reason": report.get("failure_reason", "B 求解失败")}
+    # Studio passes its B limits explicitly (config thresholds); the engine only judges when asked.
+    require(report.get("quality_gate") == "applied", "B 报告未按 Studio 门限判定，请检查提取配置的 thresholds")
     matrix = transform(report.get("T_cam0_lidar"))
     metrics = report.get("metrics", [])
     require(bool(metrics), "B 缺少质量指标")

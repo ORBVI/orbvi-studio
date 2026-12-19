@@ -92,18 +92,24 @@ def rig_calib(argv: list[str]) -> int:
     code = _env_int("FAST_STUB_SOLVE_EXIT", 0)
     run = Path(args.output) / RUN_DIR
     solved = code in (0, 6)
+    # Like rig_calib: a verdict only when the manifest gives quality limits ("thresholds").
+    gated = "thresholds" in manifest
     report = {
         "schema_version": 1, "stage": "joint_calibration", "stub": True, "exit_code": code,
         "serial_number": args.serial, "camera_config_path": manifest.get("camera_config_path"),
-        "passed": code == 0, "failure_reason": "" if code == 0 else f"stub: exit {code}",
+        "quality_gate": "applied" if gated else "not_requested",
+        "failure_reason": "" if code == 0 else f"stub: exit {code}",
     }
+    if gated:
+        report["passed"] = code == 0
     if solved:
-        report.update(
-            T_cam0_lidar=IDENTITY,
-            cameras=[{"camera_index": i, "T_cam_lidar": IDENTITY} for i in range(4)],
-            metrics=[{"name": "stub_center_rms_m", "value": 0.0, "threshold": 0.02,
-                      "passed": int(code == 0), "value_valid": 1}],
-        )
+        metric = {"name": "stub_center_rms_m", "value": 0.0, "value_valid": 1, "gated": int(gated)}
+        if gated:
+            metric.update(threshold=0.02, passed=int(code == 0))
+        report.update(T_cam0_lidar=IDENTITY,
+                      cameras=[{"camera_index": i, "T_cam_lidar": IDENTITY} for i in range(4)], metrics=[metric])
+        if "T_imu_lidar" in manifest:
+            report["T_imu_lidar"] = manifest["T_imu_lidar"]
     _write(run / "report.json", report)
     if code == 0:
         for index in range(4):

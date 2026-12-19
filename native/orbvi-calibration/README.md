@@ -82,6 +82,15 @@ On Windows they are `*.exe`. Tools are passed as explicit `--fast-calib` / `--ri
 by name in `--bin-dir`; explicit paths win. Outputs are `cam<N>/<run>/report.json`, `scene.json`,
 `extraction-report.json` and `visualization/`.
 
+The engine has no product settings: Studio passes them in `config/4vl-b-extraction.json`, which
+`extract_b` copies into every stop's `scene.json` and `solve_b` into the joint manifest. Its
+`thresholds` lists every joint-solve limit (engine defaults, except at least 12 stops), so
+rig_calib judges the solve (`quality_gate: applied`, exit 6 when a limit fails); a B report
+without that verdict is rejected. `T_imu_lidar` is the Livox MID-360 nominal LiDAR-to-IMU
+transform, so the report also carries `T_cam0_imu`. All stops of one solve must have the same
+board, solver settings, limits and `T_imu_lidar`. Station A is solved by the SDK, not by the
+engine's TSCM, so Studio passes no TSCM camera layout.
+
 ### Configuration
 
 - When `stage/bin` holds the three tools, the service wires them automatically with explicit paths.
