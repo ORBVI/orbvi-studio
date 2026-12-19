@@ -9,7 +9,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from hscalib.store import now, read_json, write_json
+from calibration_workflow.store import now, read_json, write_json
 
 VINS_FILES = tuple(
     sorted(

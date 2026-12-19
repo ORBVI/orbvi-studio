@@ -31,8 +31,55 @@ async function getKeychainFile(context: AfterPackContext): Promise<string | unde
 }
 
 export default async function afterPack(context: AfterPackContext): Promise<void> {
+  await verifyCalibrationStage(context);
   await configureQuickLookExtension(context);
   await copySpotlightImporter(context);
+}
+
+const STAGE_OS: Record<string, string> = { darwin: "mac", linux: "linux", win32: "win" };
+
+/**
+ * Check the native FAST tools packed as orbvi-calibration/stage for this installer target
+ * (scripts/check_fast_stage.py: manifest and target, no stub, executable format and CPU, no
+ * build-machine library search paths). ORBVI_REQUIRE_FAST_STAGE=1 (release workflows) also fails
+ * when no FAST tools were staged for the target.
+ */
+async function verifyCalibrationStage(context: AfterPackContext): Promise<void> {
+  const { electronPlatformName, appOutDir } = context;
+  const resources =
+    electronPlatformName === "darwin"
+      ? path.join(
+          appOutDir,
+          `${context.packager.appInfo.productFilename}.app`,
+          "Contents",
+          "Resources",
+        )
+      : path.join(appOutDir, "resources");
+  const calibration = path.join(resources, "orbvi-calibration");
+  const bundled = await fs.stat(calibration).then(
+    () => true,
+    () => false,
+  );
+  if (!bundled) {
+    return;
+  }
+  const target = `${STAGE_OS[electronPlatformName] ?? electronPlatformName}-${Arch[context.arch]}`;
+  const script = path.resolve(
+    __dirname,
+    "../../../native/orbvi-calibration/scripts/check_fast_stage.py",
+  );
+  const args = [script, path.join(calibration, "stage"), "--target", target];
+  if (process.env.ORBVI_REQUIRE_FAST_STAGE === "1") {
+    args.push("--require");
+  }
+  if (process.env.ORBVI_ALLOW_FAST_STUB === "1") {
+    args.push("--allow-stub");
+  }
+  const python =
+    process.env.ORBVI_PACKAGING_PYTHON ?? (process.platform === "win32" ? "python" : "python3");
+  // exec rejects on a non-zero exit, which fails the build.
+  await exec(python, args);
+  log.info({ target }, "Verified calibration FAST stage");
 }
 
 /**

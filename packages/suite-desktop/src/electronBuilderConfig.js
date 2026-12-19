@@ -10,12 +10,59 @@ const fs = require("fs");
 const path = require("path");
 
 /**
+ * Calibration stage resources (native FAST tools, their libraries and manifest).
+ *
+ * Release builds stage one directory per installer target with
+ * `scripts/stage_fast_native.py --target <os>-<arch>` (stage-dist/mac-arm64, linux-x64, ...);
+ * electron-builder expands ${os}-${arch} per target and ships it as orbvi-calibration/stage.
+ * A local single-platform build may instead stage into stage/. afterPack.ts checks the result.
+ *
+ * @param {string} calibrationDir
+ */
+function calibrationResources(calibrationDir) {
+  if (!fs.existsSync(calibrationDir)) {
+    return [];
+  }
+  // The engine is a git submodule; packaging without it ships a service that cannot start.
+  const engineInit = path.join(calibrationDir, "engine", "hscalib_core", "__init__.py");
+  if (!fs.existsSync(engineInit)) {
+    throw new Error(
+      `${engineInit} is missing: run \`git submodule update --init native/orbvi-calibration/engine\``,
+    );
+  }
+  const dist = path.join(calibrationDir, "stage-dist");
+  const devStage = path.join(calibrationDir, "stage");
+  const stages = fs.existsSync(dist)
+    ? fs.readdirSync(dist).map((name) => path.join(dist, name))
+    : [devStage];
+  // A stage may hold FAST contract stubs (stage_fast_native.py --stub); never ship them by accident.
+  for (const stage of stages) {
+    const manifest = path.join(stage, "fast-native.json");
+    if (
+      fs.existsSync(manifest) &&
+      JSON.parse(fs.readFileSync(manifest, "utf8")).stub === true &&
+      process.env.ORBVI_ALLOW_FAST_STUB !== "1"
+    ) {
+      throw new Error(
+        `${manifest} marks FAST stub binaries; stage real ones or set ORBVI_ALLOW_FAST_STUB=1`,
+      );
+    }
+  }
+  if (fs.existsSync(dist)) {
+    // electron-builder file macros, expanded per installer target.
+    return [{ from: path.join(dist, "${os}-${arch}"), to: "orbvi-calibration/stage" }];
+  }
+  return fs.existsSync(devStage) ? [{ from: devStage, to: "orbvi-calibration/stage" }] : [];
+}
+
+/**
  * @param {{appPath: string}} params
  * @returns {import("electron-builder").Configuration}
  */
 function makeElectronBuilderConfig(params) {
   const adapterStage = path.resolve(__dirname, "../../../native/orbvi-adapter/stage");
   const calibrationDir = path.resolve(__dirname, "../../../native/orbvi-calibration");
+  const calibrationStage = calibrationResources(calibrationDir);
   const adapterResources = [
     ...(fs.existsSync(adapterStage)
       ? [
@@ -38,16 +85,21 @@ function makeElectronBuilderConfig(params) {
             from: calibrationDir,
             to: "orbvi-calibration",
             filter: [
-              "hscalib/**/*.py",
+              // Calibration algorithms: git submodule ORBVI/hscalib-engine (git submodule update --init).
+              "engine/hscalib_core/**/*.py",
+              "engine/scripts/**/*.py", // fast_native.py, kalibr_native.py (Kalibr itself is not bundled)
+              "engine/LICENSE",
+              // Studio's calibration workflow (jobs, devices, rules) and service.
+              "calibration_workflow/**/*.py",
               "studio_calibration/**/*.py",
               "scripts/**/*.py",
               "config/**/*",
-              "stage/**/*",
               "README.md",
               "!**/__pycache__/**",
               "!tests/**",
             ],
           },
+          ...calibrationStage,
         ]
       : []),
   ];
@@ -127,9 +179,11 @@ function makeElectronBuilderConfig(params) {
       ],
     },
     mac: {
+      // One installer per CPU: the staged native FAST tools (stage-dist/mac-${arch}) are built per
+      // architecture, so a universal app could not carry the right ones for both halves.
       target: {
         target: "default",
-        arch: ["universal"],
+        arch: ["x64", "arm64"],
       },
       category: "public.app-category.developer-tools",
       icon: path.join(__dirname, "../resources/icon/icon.icns"),
@@ -256,4 +310,4 @@ function makeElectronBuilderConfig(params) {
   };
 }
 
-module.exports = { makeElectronBuilderConfig };
+module.exports = { makeElectronBuilderConfig, calibrationResources };

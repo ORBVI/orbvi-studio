@@ -5,7 +5,7 @@
 // License, v2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session } from "electron";
 
 import Logger from "@lichtblick/log";
 import { AppSetting } from "@lichtblick/suite-base/src/AppSetting";
@@ -234,29 +234,6 @@ export async function main(): Promise<void> {
 
   ipcMain.handle("updateLanguage", () => {
     void updateLanguage();
-  });
-
-  ipcMain.handle("selectDockerImageArchive", async (ev) => {
-    const browserWindow = BrowserWindow.fromWebContents(ev.sender) ?? undefined;
-    const options: Electron.OpenDialogOptions = {
-      title: "选择离线 Docker 镜像包",
-      properties: ["openFile"],
-      filters: [
-        {
-          name: "Docker 离线镜像包",
-          extensions: ["tar", "gz", "tgz", "bz2", "xz", "zst"],
-        },
-        { name: "所有文件", extensions: ["*"] },
-      ],
-    };
-    const result =
-      browserWindow != undefined
-        ? await dialog.showOpenDialog(browserWindow, options)
-        : await dialog.showOpenDialog(options);
-    if (result.canceled || result.filePaths.length === 0) {
-      return undefined;
-    }
-    return result.filePaths[0];
   });
 
   // This method will be called when Electron has finished

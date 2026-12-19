@@ -5,12 +5,7 @@
     "marker_half_height": 0.35,
     "center_width": 0.5,
     "center_height": 0.4,
-    "marker_ids": [
-      1,
-      2,
-      4,
-      3
-    ]
+    "marker_ids": [1, 2, 4, 3]
   },
   "lidar": {
     "circle_radius": 0.12,
@@ -38,7 +33,14 @@
     "board_cauchy_scale_px": 1.0
   },
   "thresholds": {
+    "max_rotation_sigma_deg": 0.1,
+    "max_translation_sigma_m": 0.005,
+    "max_reprojection_rms_px": 2.0,
     "max_center_rms_m": 0.02,
+    "max_plane_rms_m": 0.04,
+    "max_leave_one_out_rotation_deg": 0.1,
+    "max_leave_one_out_translation_m": 0.002,
     "min_scenes": 12
-  }
+  },
+  "T_imu_lidar": [[1, 0, 0, -0.011], [0, 1, 0, -0.02329], [0, 0, 1, 0.04412], [0, 0, 0, 1]]
 }

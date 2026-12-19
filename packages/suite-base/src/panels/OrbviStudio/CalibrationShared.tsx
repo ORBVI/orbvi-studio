@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2023-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)<lichtblick@bmwgroup.com>
 // SPDX-License-Identifier: MPL-2.0
 
-import { ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import { ReactElement, useEffect, useMemo, useState } from "react";
 
 import {
   CALIBRATION_CAMERA_ROLES,
@@ -13,7 +13,6 @@ import {
   GuidanceLatestView,
   GuidanceSnapshot,
   JobLiveSnapshot,
-  OfflineImageImportJob,
   SolverRuntimeStatus,
 } from "./calibrationClient";
 import {
@@ -65,7 +64,8 @@ function GuidanceOverlay({
   const outline = boardOutlinePoints(view?.corners, view?.columns, view?.rows);
   const maxN = maxCellCount(cells);
   const hasHeatmap = showHeatmap && cells != undefined && cells.length > 0;
-  const hasCorners = view?.status === "detected" && view.corners != undefined && view.corners.length > 0;
+  const hasCorners =
+    view?.status === "detected" && view.corners != undefined && view.corners.length > 0;
 
   if (!hasHeatmap && !hasCorners) {
     return undefined;
@@ -183,7 +183,9 @@ export function RawFourCameraGrid({
                 cells={camStats?.cells}
                 showHeatmap={showHeatmap}
               />
-              {isHighlighted ? <span className="calib-camera-tile__badge">当前标定目标</span> : undefined}
+              {isHighlighted ? (
+                <span className="calib-camera-tile__badge">当前标定目标</span>
+              ) : undefined}
             </div>
             <footer className="calib-camera-tile__footer">
               <div className="calib-camera-tile__meta">
@@ -367,36 +369,28 @@ export function JobLogDrawer({
       </button>
       {open ? (
         <div className="calib-log-drawer__body">
-          {loading ? <p>读取中…</p> : error != undefined ? <p className="calib-error">{error}</p> : <pre>{logText}</pre>}
+          {loading ? (
+            <p>读取中…</p>
+          ) : error != undefined ? (
+            <p className="calib-error">{error}</p>
+          ) : (
+            <pre>{logText}</pre>
+          )}
         </div>
       ) : undefined}
     </div>
   );
 }
 
-type DesktopArchivePickerBridge = {
-  selectDockerImageArchive?: () => Promise<string | undefined>;
+const SOLVER_TITLES: Record<"fast" | "kalibr", string> = {
+  fast: "FAST-Calib2 (B 站)",
+  kalibr: "Kalibr (VINS)",
 };
 
-function getDesktopArchivePicker(): (() => Promise<string | undefined>) | undefined {
-  const bridge = (globalThis as { desktopBridge?: DesktopArchivePickerBridge }).desktopBridge;
-  return typeof bridge?.selectDockerImageArchive === "function"
-    ? bridge.selectDockerImageArchive
-    : undefined;
-}
-
-function formatBytesShort(bytes: number): string {
-  if (bytes >= 1024 ** 3) {
-    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  }
-  if (bytes >= 1024 ** 2) {
-    return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  }
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(0)} KB`;
-  }
-  return `${bytes} B`;
-}
+const SOLVER_SCOPE_HINTS: Record<"fast" | "kalibr", string> = {
+  fast: "B 站停位提取与联合求解需要本机 FAST-Calib2 原生工具，A 站相机标定不受影响。",
+  kalibr: "VINS Bag 导出与联合求解需要本机 Kalibr 原生构建，A 站相机标定与 VINS 采集不受影响。",
+};
 
 export function SolverRuntimeBanner({
   role,
@@ -411,103 +405,25 @@ export function SolverRuntimeBanner({
   extraDetails?: ReactElement;
   onRefresh: () => void;
 }): ReactElement | undefined {
-  const [showImportPanel, setShowImportPanel] = useState(false);
-  const [archivePath, setArchivePath] = useState("");
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<string | undefined>();
   const [errorText, setErrorText] = useState<string | undefined>();
-  const [importJob, setImportJob] = useState<OfflineImageImportJob | undefined>();
-  const onRefreshRef = useRef(onRefresh);
-  onRefreshRef.current = onRefresh;
 
-  const syncedImport =
-    importJob != undefined &&
-    runtime?.active_import?.id === importJob.id &&
-    runtime.active_import.status !== importJob.status
-      ? runtime.active_import
-      : (importJob ?? runtime?.active_import ?? undefined);
-  const activeImport = syncedImport;
-  const activeImportId = activeImport?.status === "running" ? activeImport.id : undefined;
-
-  useEffect(() => {
-    if (
-      importJob != undefined &&
-      runtime?.active_import?.id === importJob.id &&
-      runtime.active_import.status !== "running" &&
-      importJob.status === "running"
-    ) {
-      setImportJob(runtime.active_import);
-      if (runtime.active_import.status === "succeeded") {
-        setFeedback(
-          runtime.active_import.bound_roles.length > 0
-            ? `离线镜像导入并绑定成功（${runtime.active_import.bound_roles.join(" / ")}）`
-            : "离线镜像已导入本机 Docker",
-        );
-        setErrorText(runtime.active_import.error ?? undefined);
-        setShowImportPanel(false);
-      } else {
-        setErrorText(runtime.active_import.error ?? "离线镜像包导入失败");
-      }
-    }
-  }, [importJob, runtime?.active_import]);
-
-  useEffect(() => {
-    if (activeImportId == undefined) {
-      return;
-    }
-    let cancelled = false;
-    const poll = () => {
-      client
-        .getImportJob(activeImportId)
-        .then((next) => {
-          if (cancelled) {
-            return;
-          }
-          setImportJob(next);
-          if (next.status !== "running") {
-            if (next.status === "succeeded") {
-              setFeedback(
-                next.bound_roles.length > 0
-                  ? `离线镜像导入并绑定成功（${next.bound_roles.join(" / ")}）`
-                  : "离线镜像已导入本机 Docker",
-              );
-              setErrorText(next.error ?? undefined);
-              setShowImportPanel(false);
-              onRefreshRef.current();
-            } else {
-              setErrorText(next.error ?? "离线镜像包导入失败");
-            }
-          }
-        })
-        .catch(() => {
-          // ignore transient poll errors
-        });
-    };
-    const timer = globalThis.setInterval(poll, 1_000);
-    return () => {
-      cancelled = true;
-      globalThis.clearInterval(timer);
-    };
-  }, [activeImportId, client]);
-
-  const dependencyDetails = extraDetails != undefined ? (
-    <details className="calib-copy">
-      <summary>标定依赖详情</summary>
-      {extraDetails}
-    </details>
-  ) : undefined;
+  const dependencyDetails =
+    extraDetails != undefined ? (
+      <details className="calib-copy">
+        <summary>标定依赖详情</summary>
+        {extraDetails}
+      </details>
+    ) : undefined;
   const solver = runtime?.solvers[role];
   if (runtime == undefined || solver == undefined) {
     return dependencyDetails;
   }
-
-  const roleTitle = role === "fast" ? "FAST-Calib2 (B 站)" : "Kalibr (VINS)";
-  const desktopPicker = getDesktopArchivePicker();
+  const unsupported = !solver.ready && solver.supported === false;
 
   const handleRecheck = async (): Promise<void> => {
     setBusy(true);
     setErrorText(undefined);
-    setFeedback(undefined);
     try {
       await client.checkRuntime();
       onRefresh();
@@ -518,115 +434,6 @@ export function SolverRuntimeBanner({
     }
   };
 
-  const handleStartDocker = async (): Promise<void> => {
-    setBusy(true);
-    setErrorText(undefined);
-    setFeedback(undefined);
-    try {
-      const res = await client.startDocker();
-      setFeedback(res.message);
-    } catch (err: unknown) {
-      setErrorText(err instanceof Error ? err.message : "启动 Docker 失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const triggerOfflineImport = async (pathToImport: string): Promise<void> => {
-    const trimmed = pathToImport.trim();
-    if (trimmed.length === 0) {
-      setErrorText("请先选择或填写离线 Docker 镜像包路径 (.tar / .tar.gz / .tar.zst)");
-      return;
-    }
-    setBusy(true);
-    setErrorText(undefined);
-    setFeedback(undefined);
-    try {
-      const job = await client.importOfflineImage({ archivePath: trimmed, target: role });
-      setImportJob(job);
-      setArchivePath(trimmed);
-    } catch (err: unknown) {
-      setErrorText(err instanceof Error ? err.message : "导入离线镜像包失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePickAndImport = async (): Promise<void> => {
-    if (desktopPicker == undefined) {
-      setShowImportPanel(true);
-      return;
-    }
-    setErrorText(undefined);
-    try {
-      const picked = await desktopPicker();
-      if (picked != undefined && picked.length > 0) {
-        await triggerOfflineImport(picked);
-      }
-    } catch (err: unknown) {
-      setErrorText(err instanceof Error ? err.message : "打开文件选择器失败");
-    }
-  };
-
-  if (solver.backend === "native") {
-    return (
-      <section className="calib-runtime-banner calib-runtime-banner--ready" aria-label="求解引擎状态">
-        <div className="calib-runtime-banner__head">
-          <div className="calib-runtime-banner__title">
-            <strong>
-              求解引擎：{roleTitle} · 本机原生 ({runtime.host_arch})
-            </strong>
-            <span className="calib-pill calib-pill--pass">就绪</span>
-          </div>
-          <button
-            type="button"
-            className="calib-mini-btn"
-            disabled={busy}
-            onClick={() => {
-              void handleRecheck();
-            }}
-          >
-            重新检测
-          </button>
-        </div>
-        {solver.revision != undefined && solver.revision.length > 0 ? (
-          <div className="calib-runtime-banner__meta">版本：{solver.revision}</div>
-        ) : undefined}
-        {dependencyDetails}
-      </section>
-    );
-  }
-
-  const docker = runtime.docker;
-  const isImporting = activeImport?.status === "running";
-  const needsOfflineImport = docker.installed && docker.daemon_running && !solver.ready;
-  const canStartDocker =
-    docker.installed &&
-    !docker.daemon_running &&
-    (runtime.host_os === "darwin" || runtime.host_os === "windows");
-  const imageDisplay =
-    solver.image != undefined
-      ? solver.image.tags.length > 0
-        ? solver.image.tags[0]
-        : solver.image.id.slice(0, 19)
-      : undefined;
-
-  const imageMeta = (
-    <>
-      {solver.image?.architecture != undefined && solver.image.architecture !== "unknown" ? (
-        <span>架构：{solver.image.architecture}</span>
-      ) : undefined}
-      {solver.image != undefined && solver.image.size_bytes > 0 ? (
-        <span>大小：{formatBytesShort(solver.image.size_bytes)}</span>
-      ) : undefined}
-      {docker.memory_gb != undefined ? <span>Docker 内存：{docker.memory_gb} GB</span> : undefined}
-    </>
-  );
-  const warning = solver.warning != undefined && solver.warning.length > 0 ? (
-    <p className="calib-runtime-banner__warning">{solver.warning}</p>
-  ) : undefined;
-  const compact = role === "kalibr" && solver.ready && imageDisplay != undefined;
-
   return (
     <section
       className={`calib-runtime-banner ${solver.ready ? "calib-runtime-banner--ready" : "calib-runtime-banner--warn"}`}
@@ -635,140 +442,40 @@ export function SolverRuntimeBanner({
       <div className="calib-runtime-banner__head">
         <div className="calib-runtime-banner__title">
           <strong>
-            求解引擎：{roleTitle} · 本机 Docker ({runtime.host_arch})
+            求解引擎：{SOLVER_TITLES[role]} · 本机原生 ({runtime.host_arch})
           </strong>
           <span className={`calib-pill ${solver.ready ? "calib-pill--pass" : "calib-pill--fail"}`}>
-            {solver.ready ? "就绪" : "未就绪"}
+            {solver.ready ? "就绪" : unsupported ? "暂不支持" : "未就绪"}
           </span>
         </div>
-        <div className="calib-runtime-banner__head-actions">
-          {solver.ready ? (
-            <button
-              type="button"
-              className="calib-mini-btn"
-              disabled={busy || isImporting}
-              onClick={() => {
-                setShowImportPanel((v) => !v);
-              }}
-            >
-              {showImportPanel ? "收起导入" : "更新离线镜像"}
-            </button>
-          ) : undefined}
-          <button
-            type="button"
-            className="calib-mini-btn"
-            disabled={busy || isImporting}
-            onClick={() => {
-              void handleRecheck();
-            }}
-          >
-            重新检测
-          </button>
-        </div>
+        <button
+          type="button"
+          className="calib-mini-btn"
+          disabled={busy}
+          onClick={() => {
+            void handleRecheck();
+          }}
+        >
+          重新检测
+        </button>
       </div>
-
-      {compact ? (
-        <details className="calib-runtime-details">
-          <summary>
-            <span>镜像：<code>{imageDisplay}</code></span>
-            <span>{extraDetails != undefined ? "环境与标定详情" : "环境详情"}</span>
-          </summary>
-          <div className="calib-runtime-banner__meta">{imageMeta}</div>
-          {warning}
-          {extraDetails}
-        </details>
-      ) : (
-        <>
-          {solver.ready && imageDisplay != undefined && (
-            <div className="calib-runtime-banner__meta">
-              <span>镜像：<code>{imageDisplay}</code></span>
-              {imageMeta}
-            </div>
-          )}
-          {dependencyDetails}
-        </>
-      )}
-
-      {solver.error != undefined && solver.error.length > 0 ? (
+      {solver.ready && solver.revision != undefined && solver.revision.length > 0 ? (
+        <div className="calib-runtime-banner__meta">版本：{solver.revision}</div>
+      ) : undefined}
+      {!solver.ready && solver.error != undefined && solver.error.length > 0 ? (
         <p className="calib-runtime-banner__desc">{solver.error}</p>
       ) : undefined}
-
-      {!docker.installed ? (
+      {!solver.ready ? (
         <p className="calib-runtime-banner__hint">
-          A 站相机标定无需 Docker 可直接开始；B 站与 VINS 求解请先安装 Docker Desktop（macOS 亦可使用 OrbStack），
-          启动后点击「重新检测」并导入离线镜像包。
+          {unsupported
+            ? `当前平台（${runtime.host_os} / ${runtime.host_arch}）暂无${SOLVER_TITLES[role]}原生构建，请在受支持的平台上完成此步骤。`
+            : `${SOLVER_SCOPE_HINTS[role]}配置完成后点击「重新检测」。`}
         </p>
       ) : undefined}
-
-      {canStartDocker ? (
-        <div className="calib-btn-row">
-          <button
-            type="button"
-            className="page-action"
-            disabled={busy}
-            onClick={() => {
-              void handleStartDocker();
-            }}
-          >
-            启动 Docker
-          </button>
-        </div>
+      {solver.warning != undefined && solver.warning.length > 0 ? (
+        <p className="calib-runtime-banner__warning">{solver.warning}</p>
       ) : undefined}
-
-      {!compact && warning}
-
-      {isImporting ? (
-        <div className="calib-runtime-banner__import-progress">
-          <div>
-            正在导入离线镜像包：<code>{activeImport.archive_name}</code>（
-            {formatBytesShort(activeImport.archive_bytes)} · 已耗时{" "}
-            {Math.round(activeImport.elapsed_ms / 1000)} s）…
-          </div>
-        </div>
-      ) : needsOfflineImport || showImportPanel ? (
-        <div className="calib-runtime-banner__offline-box">
-          <div className="calib-runtime-banner__hint">
-            仅支持离线 Docker 镜像包导入（<code>.tar</code> / <code>.tar.gz</code> /{" "}
-            <code>.tgz</code> / <code>.tar.zst</code>），不依赖外网拉取。
-          </div>
-          <div className="calib-btn-row">
-            {desktopPicker != undefined ? (
-              <button
-                type="button"
-                className="page-action"
-                disabled={busy}
-                onClick={() => {
-                  void handlePickAndImport();
-                }}
-              >
-                选择离线镜像包导入
-              </button>
-            ) : undefined}
-          </div>
-          <div className="calib-inline-input">
-            <input
-              value={archivePath}
-              onChange={(event) => {
-                setArchivePath(event.target.value);
-              }}
-              placeholder="输入或粘贴本地离线镜像包绝对路径（如 /path/to/orbvi-solver.tar.gz）"
-              aria-label="离线镜像包路径"
-            />
-            <button
-              type="button"
-              className="calib-mini-btn"
-              disabled={busy || archivePath.trim().length === 0}
-              onClick={() => {
-                void triggerOfflineImport(archivePath);
-              }}
-            >
-              导入离线包
-            </button>
-          </div>
-        </div>
-      ) : undefined}
-
-      {feedback != undefined ? <div className="calib-hint-inline">{feedback}</div> : undefined}
+      {dependencyDetails}
       {errorText != undefined ? <div className="calib-error">{errorText}</div> : undefined}
     </section>
   );
@@ -816,12 +523,14 @@ export function CalibrationSettingsPanel({
     }
     if (missing.length > 0) {
       const labels = missing.map(([, label]) => label).join("、");
-      const dockerIssue = Object.values(status.runtime?.solvers ?? {}).some(
-        (solver) => solver.backend === "docker" && !solver.ready,
-      );
-      const hint = dockerIssue
-        ? "请检查 Docker 是否已启动，并确认求解引擎已导入对应的离线镜像。"
-        : "请在「高级设置」中查看缺失原因并检查工具配置文件路径。";
+      const solvers = Object.values(status.runtime?.solvers ?? {});
+      const solverIssue = solvers.some((solver) => !solver.ready);
+      const platformIssue = solvers.some((solver) => !solver.ready && solver.supported === false);
+      const hint = platformIssue
+        ? "部分求解工具在当前平台暂无原生构建（见各求解页面的说明），其余项请在「高级设置」中查看缺失原因。"
+        : solverIssue
+          ? "B 站与 VINS 求解只使用本机原生求解工具，请在「高级设置」中查看缺失项，并在工具配置文件中配置对应的原生工具。"
+          : "请在「高级设置」中查看缺失原因并检查工具配置文件路径。";
       issues.push(`${labels} 未就绪。${hint}`);
     }
   }
@@ -984,7 +693,7 @@ function CalibrationAdvancedSettings({
           <div className="calib-tools-matrix__summary">
             <span>平台：{status.host_platform}</span>
             <span>Worker：{status.worker_ready ? "运行中" : "未运行"}</span>
-            {status.runtime != undefined ? <span>求解策略：{status.runtime.policy_label}</span> : undefined}
+            <span>求解方式：本机原生（B 站 FAST-Calib2 / VINS Kalibr）</span>
             <span>数据目录：{status.data_root}</span>
           </div>
           <ul>
@@ -994,7 +703,11 @@ function CalibrationAdvancedSettings({
               return (
                 <li key={key} className={ok ? "is-ready" : "is-missing"}>
                   <span>{label}</span>
-                  <span>{ok ? `就绪${info.revision ? ` (${info.revision})` : ""}` : info?.error ?? "未配置"}</span>
+                  <span>
+                    {ok
+                      ? `就绪${info.revision ? ` (${info.revision})` : ""}`
+                      : (info?.error ?? "未配置")}
+                  </span>
                 </li>
               );
             })}
