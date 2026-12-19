@@ -339,6 +339,10 @@ def platform_issue(role: str, host_os: str, host_arch: str) -> str | None:
 
 
 def tool_state(kind: str, command: list[str] | None, host_os: str, host_arch: str) -> tuple[bool, str | None]:
+    # A platform without a native build is the reason, whatever the configuration says.
+    unsupported = platform_issue(ROLE_BY_KIND[kind], host_os, host_arch)
+    if unsupported:
+        return False, unsupported
     check = fast_command_state if ROLE_BY_KIND[kind] == "fast" else kalibr_command_state
     return check(command, host_os, host_arch, kind)
 
