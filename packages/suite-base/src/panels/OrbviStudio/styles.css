@@ -2691,45 +2691,11 @@
     flex-wrap: wrap;
   }
 
-  .calib-runtime-banner__head-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
   .calib-runtime-banner__meta {
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
     color: var(--muted);
-  }
-
-  .calib-runtime-details > summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px 8px;
-    color: var(--muted);
-    overflow-wrap: anywhere;
-    cursor: pointer;
-  }
-
-  .calib-runtime-details > summary > span:last-child {
-    color: var(--cyan);
-    white-space: nowrap;
-  }
-
-  .calib-runtime-details > summary > span:last-child::after {
-    content: " ▾";
-  }
-
-  .calib-runtime-details[open] > summary > span:last-child::after {
-    content: " ▴";
-  }
-
-  .calib-runtime-details > :not(summary) {
-    margin-top: 8px;
   }
 
   .calib-runtime-banner__desc {
@@ -2751,20 +2717,5 @@
     background: rgba(245, 158, 11, 0.12);
     color: #fde68a;
     line-height: 1.45;
-  }
-
-  .calib-runtime-banner__offline-box {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-top: 6px;
-    border-top: 1px solid var(--line);
-  }
-
-  .calib-runtime-banner__import-progress {
-    padding: 8px 10px;
-    border: 1px solid var(--cyan);
-    background: rgba(16, 40, 36, 0.72);
-    color: #d1fae5;
   }
 }

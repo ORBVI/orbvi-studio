@@ -33,6 +33,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true # native/orbvi-calibration/engine is part of the desktop app
 
       - uses: actions/setup-node@v7
         with:

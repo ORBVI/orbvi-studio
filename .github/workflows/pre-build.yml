@@ -10,15 +10,25 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # Native FAST tools for every installer target, built on that platform's runner.
+  fast-native:
+    if: startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/')
+    uses: ./.github/workflows/fast-native.yml
+
   build:
+    needs: fast-native
     runs-on: macos-latest
     if: startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/')
+    env:
+      ORBVI_REQUIRE_FAST_STAGE: "1"
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           token: ${{ secrets.LICHTBLICK_GITHUB_TOKEN }}
+          # native/orbvi-calibration/engine (ORBVI/hscalib-engine) is bundled into the app.
+          submodules: true
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -34,6 +44,16 @@ jobs:
       - name: Read version from package.json
         id: package_version
         run: echo "version=$(node -p "require('./package.json').version")" >> $GITHUB_ENV
+
+      - name: Download native FAST stages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: fast-native-*
+          path: fast-native
+          merge-multiple: true
+
+      - name: Unpack native FAST stages
+        run: bash .github/workflows/scripts/unpack-fast-native.sh fast-native
 
       - name: Build prod files
         run: yarn run desktop:build:prod
@@ -65,5 +85,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: lichtblick-${{ env.version }}-macos
-          path: dist/lichtblick-${{ env.version }}-mac-universal.dmg
+          path: |
+            dist/lichtblick-${{ env.version }}-mac-x64.dmg
+            dist/lichtblick-${{ env.version }}-mac-arm64.dmg
           retention-days: 30

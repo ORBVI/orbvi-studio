@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hscalib.store import parse_json
+from calibration_workflow.store import parse_json
 
 from .service import StudioCalibrationService
 
@@ -138,8 +138,6 @@ class CalibrationHandler(BaseHTTPRequestHandler):
                 return self._reply_json(200, self.service.status())
             if path == "/api/calibration/runtime/check":
                 return self._reply_json(200, self.service.runtime_check(force=True))
-            if len(parts) == 5 and parts[:4] == ["api", "calibration", "runtime", "import-jobs"]:
-                return self._reply_json(200, self.service.get_import_job(parts[4]))
             if path == "/api/calibration/config":
                 return self._reply_json(200, self.service.get_config())
             if path == "/api/calibration/state":
@@ -193,10 +191,6 @@ class CalibrationHandler(BaseHTTPRequestHandler):
 
             if path == "/api/calibration/config":
                 return self._reply_json(200, self.service.update_config(body))
-            if path == "/api/calibration/runtime/start-docker":
-                return self._reply_json(200, self.service.start_docker())
-            if path == "/api/calibration/runtime/import-image":
-                return self._reply_json(202, self.service.import_offline_image(body))
             if path == "/api/calibration/a/capture":
                 return self._reply_json(201, self.service.start_capture_a(body))
             if path == "/api/calibration/a/solve":

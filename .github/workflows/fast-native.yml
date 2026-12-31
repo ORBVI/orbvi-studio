@@ -1,0 +1,122 @@
+# Builds the ROS-free FAST-Calib2 tools (fast_calib, rig_calib, fast_visualize) from the
+# hscalib-engine submodule on each installer platform, stages them with their shared libraries
+# (native/orbvi-calibration/scripts/stage_fast_native.py --target, which also verifies format,
+# CPU, build-machine paths and that each tool starts) and uploads one artifact per target:
+#   fast-native-<target>  ->  fast-native-<target>.tar  ->  stage-dist/<target>/
+# Callers (release, prerelease, pre-build) unpack them into native/orbvi-calibration/stage-dist
+# before packaging; electronBuilderConfig.js ships stage-dist/${os}-${arch} per installer.
+name: FAST native tools
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit or branch to build (default: the calling event's ref)"
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: FAST (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: mac-arm64
+            runner: macos-14
+          - target: mac-x64
+            runner: macos-15-intel
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: win-x64
+            runner: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          submodules: true
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew update
+          brew install cmake ninja eigen ceres-solver opencv pcl googletest
+          echo "FAST_SEARCH_DIR=$(brew --prefix)/lib" >> "$GITHUB_ENV"
+
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build patchelf \
+            libopencv-dev libopencv-contrib-dev libceres-dev libeigen3-dev libpcl-dev libgtest-dev
+
+      - name: MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: vcpkg binary cache (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-fast-${{ hashFiles('native/orbvi-calibration/engine/algorithms/fast_calib/CMakeLists.txt') }}
+          restore-keys: vcpkg-fast-
+
+      - name: Dependencies (Windows)
+        if: runner.os == 'Windows'
+        env:
+          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-cache,readwrite
+        run: |
+          mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install --triplet x64-windows \
+            eigen3 ceres "opencv4[contrib]" pcl gtest
+          echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
+          echo "FAST_SEARCH_DIR=$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_ENV"
+
+      - name: Build and install FAST-Calib2
+        run: |
+          extra=()
+          if [ -n "${CMAKE_TOOLCHAIN_FILE:-}" ]; then extra+=("-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE"); fi
+          cmake -S native/orbvi-calibration/engine -B build/fast -G Ninja \
+            -DHSCALIB_WITH_TSCM=OFF -DHSCALIB_WITH_FAST=ON -DHSCALIB_BUILD_TESTING=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/build/fast-install" "${extra[@]}"
+          cmake --build build/fast
+
+      - name: Stage and verify
+        run: |
+          revision="fast-calib2@$(git -C native/orbvi-calibration/engine rev-parse --short HEAD)"
+          args=(--from build/fast-install --target "${{ matrix.target }}" --revision "$revision")
+          if [ -n "${FAST_SEARCH_DIR:-}" ]; then args+=(--search-dir "$FAST_SEARCH_DIR"); fi
+          if [ "$RUNNER_OS" = "Linux" ]; then args+=(--bundle-libs); fi
+          python native/orbvi-calibration/scripts/stage_fast_native.py "${args[@]}"
+          python native/orbvi-calibration/scripts/check_fast_stage.py \
+            "native/orbvi-calibration/stage-dist/${{ matrix.target }}" --target "${{ matrix.target }}" --require
+          # A tar keeps executable bits, which artifact zips drop.
+          tar -C native/orbvi-calibration/stage-dist -cf "fast-native-${{ matrix.target }}.tar" "${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fast-native-${{ matrix.target }}
+          path: fast-native-${{ matrix.target }}.tar
+          retention-days: 14
+          if-no-files-found: error

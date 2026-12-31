@@ -132,9 +132,6 @@ export function main(): void {
     async updateLanguage() {
       await ipcRenderer.invoke("updateLanguage");
     },
-    async selectDockerImageArchive(): Promise<string | undefined> {
-      return await (ipcRenderer.invoke("selectDockerImageArchive") as Promise<string | undefined>);
-    },
     async getCLIFlags(): Promise<CLIFlags> {
       return await (ipcRenderer.invoke("getCLIFlags") as Promise<CLIFlags>);
     },

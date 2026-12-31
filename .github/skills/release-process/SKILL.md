@@ -70,13 +70,20 @@ Step order:
 13. Create the GitHub Release with `ncipollo/release-action@v1`.
 14. Trigger `sonarqube.yml` on `main` via `gh workflow run`.
 
+Before this job runs, the `fast-native` job (`.github/workflows/fast-native.yml`) builds the native
+FAST calibration tools on a runner of each installer target (mac-arm64, mac-x64, linux-x64,
+linux-arm64, win-x64). The release job unpacks them into `native/orbvi-calibration/stage-dist/` before
+packaging; `afterPack` fails the build if a target's stage is missing, a stub, or built for another
+platform (`ORBVI_REQUIRE_FAST_STAGE=1`).
+
 Release artifacts:
 
 - `dist/lichtblick-${version}-linux-amd64.deb`
 - `dist/lichtblick-${version}-linux-x64.tar.gz`
 - `dist/lichtblick-${version}-linux-arm64.deb`
 - `dist/lichtblick-${version}-linux-arm64.tar.gz`
-- `dist/lichtblick-${version}-mac-universal.dmg`
+- `dist/lichtblick-${version}-mac-x64.dmg`
+- `dist/lichtblick-${version}-mac-arm64.dmg`
 - `dist/lichtblick-${version}-win.exe`
 - `dist/lichtblick-web.tar.gz`
 - `dist/latest-linux.yml`

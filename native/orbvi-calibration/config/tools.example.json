@@ -7,47 +7,51 @@
   "tools": {
     "extract_b": {
       "command": [
-        "/usr/bin/python3",
-        "scripts/fast_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_FAST_IMAGE_ID",
+        "python3",
+        "engine/scripts/fast_native.py",
+        "--fast-calib",
+        "stage/bin/fast_calib",
+        "--visualize",
+        "stage/bin/fast_visualize",
         "--mode",
         "extract"
       ],
-      "revision": "fast-calib2"
+      "revision": "fast-calib2-rosfree"
     },
     "solve_b": {
       "command": [
-        "/usr/bin/python3",
-        "scripts/fast_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_FAST_IMAGE_ID",
+        "python3",
+        "engine/scripts/fast_native.py",
+        "--rig-calib",
+        "stage/bin/rig_calib",
+        "--visualize",
+        "stage/bin/fast_visualize",
         "--mode",
         "solve"
       ],
-      "revision": "fast-calib2"
+      "revision": "fast-calib2-rosfree"
     },
     "export_vins": {
       "command": [
-        "/usr/bin/python3",
-        "scripts/kalibr_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_KALIBR_IMAGE_ID",
+        "/opt/orbvi-calibration/kalibr/env/bin/python",
+        "scripts/kalibr_job.py",
+        "--kalibr-prefix",
+        "/opt/orbvi-calibration/kalibr/install/lib/python3.10/site-packages",
         "--mode",
         "export"
       ],
-      "revision": "kalibr-noetic"
+      "revision": "kalibr-rosfree"
     },
     "solve_vins": {
       "command": [
-        "/usr/bin/python3",
-        "scripts/kalibr_container.py",
-        "--image",
-        "sha256:REPLACE_WITH_KALIBR_IMAGE_ID",
+        "/opt/orbvi-calibration/kalibr/env/bin/python",
+        "scripts/kalibr_job.py",
+        "--kalibr-prefix",
+        "/opt/orbvi-calibration/kalibr/install/lib/python3.10/site-packages",
         "--mode",
         "solve"
       ],
-      "revision": "kalibr-noetic"
+      "revision": "kalibr-rosfree"
     }
   },
   "installation": {
@@ -57,7 +61,7 @@
   },
   "vins": {
     "library": "/opt/orbvi-calibration/lib/libhscalib_vins.so",
-    "imu_yaml": "config/vins/icm42688.yaml",
+    "solve_parameters": "config/vins-solve-4vl.json",
     "revision": "hscalib-vins-v1"
   }
 }

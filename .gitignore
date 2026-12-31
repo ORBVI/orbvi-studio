@@ -46,3 +46,4 @@ blob-report/*
 /native/orbvi-calibration/build/
 __pycache__/
 *.py[cod]
+/native/orbvi-calibration/stage-dist/

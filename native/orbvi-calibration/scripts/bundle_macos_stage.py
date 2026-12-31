@@ -229,6 +229,11 @@ def bundle_stage(stage_dir: Path, extra_search_dirs: list[Path], python_dir: Pat
 
     for binary in all_machos:
         _ensure_writable(binary)
+        # Every non-system dependency is now @loader_path-relative, so search paths into the build
+        # machine (Homebrew Cellar, CI work directories) are dead weight that leaks those paths.
+        for rpath in _otool_rpaths(binary):
+            if not rpath.startswith("@"):
+                _run(["install_name_tool", "-delete_rpath", rpath, str(binary)])
         if binary.suffix == ".dylib":
             _run(["install_name_tool", "-id", f"@loader_path/{binary.name}", str(binary)])
         for dep in _otool_deps(binary):
@@ -258,13 +263,14 @@ def bundle_stage(stage_dir: Path, extra_search_dirs: list[Path], python_dir: Pat
             shutil.rmtree(dst_py)
         shutil.copytree(src_py, dst_py, symlinks=True)
 
-    # 6. Verify zero external Homebrew / local absolute references remain
+    # 6. Verify zero external Homebrew / local absolute references or search paths remain
     leaks: list[str] = []
     for binary in all_machos:
         for dep in _otool_deps(binary):
             if dep.startswith(SYSTEM_PREFIXES) or dep.startswith("@loader_path/"):
                 continue
             leaks.append(f"{binary.name} -> {dep}")
+        leaks += [f"{binary.name} LC_RPATH {r}" for r in _otool_rpaths(binary) if not r.startswith("@")]
     if leaks:
         raise RuntimeError("External dylib references remain after relocation:\n" + "\n".join(leaks))
 

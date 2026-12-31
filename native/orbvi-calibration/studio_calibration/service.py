@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Standalone 4VL calibration service orchestrating hscalib without MES DB/NAS."""
+"""Standalone 4VL calibration service: Studio's calibration workflow on the hscalib-engine algorithms."""
 
 from __future__ import annotations
 
@@ -14,23 +14,40 @@ import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from hscalib import guidance
-from hscalib.b_positions import target as b_target
-from hscalib.installation import archive_directory, archive_status, launch_install, list_archives, prepare as prepare_install
-from hscalib.jobs import create_job, freeze_a, tool_snapshot
-from hscalib.preview import ROLES, image_path as preview_image_path, snapshot as preview_snapshot
-from hscalib.server import worker_locked
-from hscalib.store import Store, job_id, now, read_json, sha256, write_json
-from hscalib.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
-from hscalib.vins_quality import evaluate as evaluate_vins
+from calibration_workflow import guidance
+from calibration_workflow.b_positions import target as b_target
+from calibration_workflow.installation import archive_directory, archive_status, launch_install, list_archives, prepare as prepare_install
+from calibration_workflow.jobs import create_job, freeze_a, tool_snapshot
+from calibration_workflow.preview import ROLES, image_path as preview_image_path, snapshot as preview_snapshot
+from calibration_workflow.store import Store, job_id, now, read_json, sha256, write_json
+from calibration_workflow.worker import worker_locked
+from calibration_workflow.vins_preview import image_path as vins_preview_image_path, snapshot as vins_preview_snapshot
+from calibration_workflow.vins_quality import evaluate as evaluate_vins
 
-from .docker_runtime import SOLVER_GROUPS, SolverRuntimeManager, _is_native_command_ready
+from . import BUNDLE_ROOT, ENGINE_ROOT
+from .solver_runtime import (
+    FAST_NATIVE_TOOL_FLAGS,
+    ROLE_BY_KIND,
+    SolverRuntimeManager,
+    fast_command_state,
+    fast_native_manifest,
+    fast_native_tool,
+    headless_environment,
+    is_fast_native_command,
+)
 from .vins_board_install import DEFAULT_BOARD_VINS_DIR, load_vins_board_receipt, write_vins_to_board
 
-BUNDLE_ROOT = Path(__file__).resolve().parent.parent
+FAST_NATIVE_SCRIPT_PATH = ENGINE_ROOT / "scripts" / "fast_native.py"
+# Where scripts/stage_fast_native.py puts fast_calib / rig_calib / fast_visualize.
+BUNDLED_FAST_BIN_DIR = BUNDLE_ROOT / "stage" / "bin"
+# Desktop station A sampling (the engine's factory default is 5 Hz with no quota): 2 Hz with
+# 600 groups / 1 GiB covers 5-9 min of capture while keeping recordings small, which lowers
+# the MCAP CRC read-error risk seen on desktop hosts.
+STUDIO_A_SAMPLING = {"sample_rate_hz": 2, "sample_max_groups": 600, "sample_max_bytes": 1024 * 1024 * 1024}
 DEFAULT_PROFILE_PATH = BUNDLE_ROOT / "config" / "4vl-calibration-profile.json"
 DEFAULT_B_CONFIG_PATH = BUNDLE_ROOT / "config" / "4vl-b-extraction.json"
-DEFAULT_IMU_YAML_PATH = BUNDLE_ROOT / "config" / "vins" / "icm42688.yaml"
+# Kalibr parameters of each 4VL direction (camera topics, board, ICM-42688 IMU noise, padding).
+DEFAULT_VINS_SOLVE_PATH = BUNDLE_ROOT / "config" / "vins-solve-4vl.json"
 
 ALL_TOOL_KINDS = (
     "capture_a",
@@ -66,13 +83,46 @@ def _resolve_relative_path(raw: str, base: Path) -> str:
     resolved = (base / candidate).resolve()
     if resolved.exists():
         return str(resolved)
-    bundle_resolved = (BUNDLE_ROOT / candidate).resolve()
-    if bundle_resolved.exists():
-        return str(bundle_resolved)
+    for root in (BUNDLE_ROOT, ENGINE_ROOT):
+        bundle_resolved = (root / candidate).resolve()
+        if bundle_resolved.exists():
+            return str(bundle_resolved)
     return str(resolved)
 
 
-def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dict:
+# Bare interpreter names in a fast_native.py command; the adapter is standard-library only, so the
+# service's own interpreter runs it on every OS (Windows has no python3, and its python may be a stub).
+GENERIC_PYTHON_NAMES = ("python", "python3", "python.exe", "python3.exe", "py")
+WINDOWS_TOOL_SUFFIXES = (".exe", ".cmd", ".bat")
+
+
+def _windows_tool_path(raw: str) -> str:
+    """``stage/bin/fast_calib`` names ``fast_calib.exe`` on Windows; keep the path when it exists as given."""
+    path = Path(raw)
+    if path.is_file() or path.suffix.lower() in WINDOWS_TOOL_SUFFIXES:
+        return raw
+    for suffix in WINDOWS_TOOL_SUFFIXES:
+        candidate = path.with_name(path.name + suffix)
+        if candidate.is_file():
+            return str(candidate)
+    return raw
+
+
+def _portable_fast_command(command: list, windows: bool) -> list:
+    if not is_fast_native_command(command):
+        return command
+    command = list(command)
+    if isinstance(command[0], str) and command[0].lower() in GENERIC_PYTHON_NAMES:
+        command[0] = sys.executable
+    if windows:
+        flags = (*FAST_NATIVE_TOOL_FLAGS.values(),)
+        for index in range(1, len(command)):
+            if command[index - 1] in flags and isinstance(command[index], str):
+                command[index] = _windows_tool_path(command[index])
+    return command
+
+
+def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path, *, windows: bool = os.name == "nt") -> dict:
     """Resolve relative script/config paths in tools.json and fill safe defaults."""
     tools = copy.deepcopy(raw_tools or {})
     sdk = tools.get("sdk")
@@ -90,16 +140,29 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
             if isinstance(entry, dict) and isinstance(entry.get("command"), list):
                 resolved_cmd = []
                 for index, token in enumerate(entry["command"]):
+                    if index > 1 and entry["command"][index - 1] in ("--bin-dir", "--kalibr-prefix") and isinstance(token, str):
+                        # fast_native.py tool directory / Kalibr site-packages: resolve like other relative paths.
+                        candidate = Path(token).expanduser()
+                        if not candidate.is_absolute():
+                            for root in (base, BUNDLE_ROOT):
+                                if (root / candidate).is_dir():
+                                    candidate = (root / candidate).resolve()
+                                    break
+                        resolved_cmd.append(str(candidate))
+                        continue
                     if index > 0 and isinstance(token, str) and (token.endswith(".py") or "/" in token) and not token.startswith("-"):
                         candidate = Path(token)
-                        if not candidate.is_absolute() and (BUNDLE_ROOT / candidate).is_file():
-                            resolved_cmd.append(str((BUNDLE_ROOT / candidate).resolve()))
+                        # Engine scripts moved to engine/scripts; older tools.json files still say scripts/...
+                        bundled = next((root / candidate for root in (BUNDLE_ROOT, ENGINE_ROOT)
+                                        if not candidate.is_absolute() and (root / candidate).is_file()), None)
+                        if bundled is not None:
+                            resolved_cmd.append(str(bundled.resolve()))
                             continue
                         if not candidate.is_absolute() and (base / candidate).is_file():
                             resolved_cmd.append(str((base / candidate).resolve()))
                             continue
                     resolved_cmd.append(token)
-                entry["command"] = resolved_cmd
+                entry["command"] = _portable_fast_command(resolved_cmd, windows)
 
     installation = tools.get("installation")
     if isinstance(installation, dict):
@@ -117,10 +180,8 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
     if isinstance(vins, dict):
         if vins.get("library"):
             vins["library"] = _resolve_relative_path(vins["library"], base)
-        if vins.get("imu_yaml"):
-            vins["imu_yaml"] = _resolve_relative_path(vins["imu_yaml"], base)
-        elif DEFAULT_IMU_YAML_PATH.is_file():
-            vins["imu_yaml"] = str(DEFAULT_IMU_YAML_PATH.resolve())
+        vins["solve_parameters"] = str(Path(_resolve_relative_path(vins["solve_parameters"], base)).resolve()
+                                       if vins.get("solve_parameters") else DEFAULT_VINS_SOLVE_PATH.resolve())
         if isinstance(vins.get("runtime_libraries"), list):
             vins["runtime_libraries"] = [
                 _resolve_relative_path(item, base) for item in vins["runtime_libraries"]
@@ -129,7 +190,7 @@ def _normalize_tools_config(raw_tools: dict, base: Path, data_root: Path) -> dic
 
 
 class StudioCalibrationService:
-    """Self-contained 4VL calibration coordinator backed by hscalib."""
+    """Self-contained 4VL calibration coordinator backed by hscalib-engine."""
 
     def __init__(
         self,
@@ -165,11 +226,12 @@ class StudioCalibrationService:
             return
         if worker_locked(self.store):
             return
-        env = os.environ.copy()
-        env["PYTHONPATH"] = str(BUNDLE_ROOT)
+        # Solvers run headless (Matplotlib Agg, Qt offscreen), as in the former runtime image.
+        env = headless_environment()
+        env["PYTHONPATH"] = os.pathsep.join((str(ENGINE_ROOT), str(BUNDLE_ROOT)))
         with (self.data_root / "worker.log").open("ab") as log:
             self._worker_process = subprocess.Popen(
-                [sys.executable, "-m", "hscalib", "worker", "--data", str(self.store.root)],
+                [sys.executable, "-m", "calibration_workflow", "worker", "--data", str(self.store.root)],
                 cwd=str(BUNDLE_ROOT),
                 env=env,
                 stdout=log,
@@ -193,55 +255,37 @@ class StudioCalibrationService:
             "vins_ssh_user": "orbvi",
             "vins_ssh_port": 22,
             "tools_inline": {},
-            "docker_images": {},
         }
 
-    def _apply_imported_docker_images(self, tools: dict, docker_images: dict) -> None:
-        """Wire imported offline Docker image IDs into tools.tools when Docker mode applies."""
-        if not isinstance(docker_images, dict) or not docker_images:
+    def _apply_bundled_fast_native(self, tools: dict) -> None:
+        """Use staged native FAST tools (stage/bin) unless tools.json already names a fast_native.py command.
+
+        Explicit fast_native.py commands win; a missing command, or one that is not the native
+        adapter, is replaced by the staged tools.
+        """
+        bin_dir = BUNDLED_FAST_BIN_DIR
+        if not bin_dir.is_dir() or not FAST_NATIVE_SCRIPT_PATH.is_file():
             return
         tool_entries = tools.setdefault("tools", {})
         if not isinstance(tool_entries, dict):
             return
-        prefer_native = self.runtime.host_os == "linux"
-        fast_script = str((BUNDLE_ROOT / "scripts" / "fast_container.py").resolve())
-        kalibr_script = str((BUNDLE_ROOT / "scripts" / "kalibr_container.py").resolve())
-
-        fast_img = docker_images.get("fast")
-        if isinstance(fast_img, dict) and fast_img.get("id"):
-            fast_native = prefer_native and all(
-                _is_native_command_ready((tool_entries.get(kind) or {}).get("command"))
-                for kind in SOLVER_GROUPS["fast"]
-            )
-            if not fast_native:
-                img_id = str(fast_img["id"])
-                rev = str(fast_img.get("tag") or img_id[:19])
-                tool_entries["extract_b"] = {
-                    "command": [sys.executable, fast_script, "--image", img_id, "--mode", "extract"],
-                    "revision": rev,
-                }
-                tool_entries["solve_b"] = {
-                    "command": [sys.executable, fast_script, "--image", img_id, "--mode", "solve"],
-                    "revision": rev,
-                }
-
-        kalibr_img = docker_images.get("kalibr")
-        if isinstance(kalibr_img, dict) and kalibr_img.get("id"):
-            kalibr_native = prefer_native and all(
-                _is_native_command_ready((tool_entries.get(kind) or {}).get("command"))
-                for kind in SOLVER_GROUPS["kalibr"]
-            )
-            if not kalibr_native:
-                img_id = str(kalibr_img["id"])
-                rev = str(kalibr_img.get("tag") or img_id[:19])
-                tool_entries["export_vins"] = {
-                    "command": [sys.executable, kalibr_script, "--image", img_id, "--mode", "export"],
-                    "revision": rev,
-                }
-                tool_entries["solve_vins"] = {
-                    "command": [sys.executable, kalibr_script, "--image", img_id, "--mode", "solve"],
-                    "revision": rev,
-                }
+        revision = str(fast_native_manifest(bin_dir).get("revision") or "fast-native")
+        paths = {name: fast_native_tool(bin_dir, name, self.runtime.host_os) for name in ("fast_calib", "rig_calib", "fast_visualize")}
+        if None in paths.values():
+            return
+        # Explicit absolute tool paths: the job's tool snapshot freezes their SHA-256 (a directory is not hashed).
+        commands = {
+            "extract_b": [sys.executable, str(FAST_NATIVE_SCRIPT_PATH), "--fast-calib", str(paths["fast_calib"]),
+                          "--visualize", str(paths["fast_visualize"]), "--mode", "extract"],
+            "solve_b": [sys.executable, str(FAST_NATIVE_SCRIPT_PATH), "--rig-calib", str(paths["rig_calib"]),
+                        "--visualize", str(paths["fast_visualize"]), "--mode", "solve"],
+        }
+        if not all(fast_command_state(c, self.runtime.host_os, self.runtime.host_arch)[0] for c in commands.values()):
+            return
+        for kind, command in commands.items():
+            if is_fast_native_command((tool_entries.get(kind) or {}).get("command")):
+                continue
+            tool_entries[kind] = {"command": command, "revision": revision}
 
     def reload_config(self) -> None:
         with self._lock:
@@ -283,8 +327,9 @@ class StudioCalibrationService:
                     else:
                         merged[key] = copy.deepcopy(value)
                 raw_tools = merged
-            normalized = _normalize_tools_config(raw_tools, tools_base, self.data_root)
-            self._apply_imported_docker_images(normalized, settings.get("docker_images") or {})
+            normalized = _normalize_tools_config(raw_tools, tools_base, self.data_root,
+                                                 windows=self.runtime.host_os == "windows")
+            self._apply_bundled_fast_native(normalized)
             self._tools = normalized
             self._runtime_cache = None
 
@@ -323,57 +368,18 @@ class StudioCalibrationService:
             self.reload_config()
             return self.get_config()
 
-    def _bind_docker_images(self, bindings: dict[str, dict]) -> None:
-        """Persist imported offline Docker image IDs and reload tool commands."""
-        if not bindings:
-            return
-        with self._lock:
-            updated = copy.deepcopy(self._settings)
-            existing = updated.get("docker_images")
-            docker_images = copy.deepcopy(existing) if isinstance(existing, dict) else {}
-            for role, info in bindings.items():
-                if role in ("fast", "kalibr") and isinstance(info, dict) and info.get("id"):
-                    docker_images[role] = copy.deepcopy(info)
-            updated["docker_images"] = docker_images
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            write_json(self.config_path, updated)
-            self.reload_config()
-
     def runtime_check(self, *, force: bool = False) -> dict:
         with self._lock:
             now_mono = time.monotonic()
             if not force and self._runtime_cache is not None:
                 cached_at, cached_payload = self._runtime_cache
                 if now_mono - cached_at < 3.0:
-                    return {**cached_payload, "active_import": self.runtime.latest_import_job()}
-            payload = self.runtime.check(self._tools, self._settings.get("docker_images"))
+                    return cached_payload
+            payload = self.runtime.check(self._tools)
             self._runtime_cache = (now_mono, payload)
             return payload
 
-    def start_docker(self) -> dict:
-        result = self.runtime.start_docker()
-        with self._lock:
-            self._runtime_cache = None
-        return result
-
-    def import_offline_image(self, data: dict) -> dict:
-        _require(isinstance(data, dict), "请求参数必须为 JSON 对象")
-        archive_path = data.get("archive_path", "")
-        target = data.get("target", "auto")
-        job = self.runtime.start_offline_import(
-            archive_path,
-            target=target,
-            on_loaded=self._bind_docker_images,
-        )
-        with self._lock:
-            self._runtime_cache = None
-        return job
-
-    def get_import_job(self, ident: str) -> dict:
-        return self.runtime.get_import_job(ident)
-
     def shutdown(self) -> None:
-        self.runtime.cleanup_containers()
         proc = self._worker_process
         if proc is not None and proc.poll() is None:
             try:
@@ -385,29 +391,34 @@ class StudioCalibrationService:
                 except OSError:
                     pass
 
-    def _tool_readiness(self, runtime_status: dict | None = None) -> dict:
+    def _vins_solve_parameters(self) -> dict:
+        """Studio's Kalibr parameter set for every 4VL direction (tools.vins.solve_parameters or the default)."""
+        import json
+
+        path = Path((self._tools.get("vins") or {}).get("solve_parameters") or DEFAULT_VINS_SOLVE_PATH)
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"无法读取 VINS 求解参数 {path}：{error}") from error
+
+    def _require_native_solver(self, kind: str) -> None:
+        """Refuse a FAST / Kalibr job up front when its native tool cannot run."""
+        ready, issue = self.runtime.tool_state(self._tools, kind)
+        _require(ready, issue or f"{kind} 原生求解器未就绪")
+
+    def _tool_readiness(self) -> dict:
         tools: dict[str, dict] = {}
-        solvers = (runtime_status or {}).get("solvers") or {}
-        role_by_kind = {
-            "extract_b": "fast",
-            "solve_b": "fast",
-            "export_vins": "kalibr",
-            "solve_vins": "kalibr",
-        }
         for kind in ALL_TOOL_KINDS:
+            if kind in ROLE_BY_KIND:
+                ready, issue = self.runtime.tool_state(self._tools, kind)
+                if not ready:
+                    tools[kind] = {"available": False, "error": issue}
+                    continue
             try:
                 snap = tool_snapshot(self._tools, kind)
                 tools[kind] = {"available": True, "revision": snap.get("revision", "")}
             except (ValueError, OSError, KeyError, TypeError) as error:
                 tools[kind] = {"available": False, "error": str(error)}
-
-            role = role_by_kind.get(kind)
-            solver = solvers.get(role) if role else None
-            if isinstance(solver, dict) and solver.get("backend") == "docker" and not solver.get("ready"):
-                tools[kind] = {
-                    "available": False,
-                    "error": solver.get("error") or tools[kind].get("error") or "Docker 求解环境未就绪",
-                }
 
         install_cfg = self._tools.get("installation")
         if not isinstance(install_cfg, dict) or not install_cfg.get("helper"):
@@ -431,7 +442,7 @@ class StudioCalibrationService:
     def status(self) -> dict:
         with self._lock:
             runtime_status = self.runtime_check(force=False)
-            tools = self._tool_readiness(runtime_status)
+            tools = self._tool_readiness()
             return {
                 "service": "orbvi-studio-calibration",
                 "version": "1.0.0",
@@ -597,7 +608,7 @@ class StudioCalibrationService:
                 "worker_ready": worker_locked(self.store),
                 "profile": self._profile,
                 "runtime": runtime_status,
-                "tools": self._tool_readiness(runtime_status),
+                "tools": self._tool_readiness(),
                 "frozen_a": frozen,
                 "active_capture": active_capture,
                 "active_offline": active_offline,
@@ -639,6 +650,7 @@ class StudioCalibrationService:
                 "square_mm": a_cfg["square_mm"],
                 "max_skew_ns": a_cfg.get("max_skew_ns", 0),
                 "allow_stream_gaps": data.get("allow_stream_gaps", True),
+                **STUDIO_A_SAMPLING,
             }
             if data.get("supplement_of"):
                 payload["supplement_of"] = data["supplement_of"]
@@ -716,6 +728,7 @@ class StudioCalibrationService:
                 "board_dimensions_confirmed": True,
                 **selected,
             }
+            self._require_native_solver("extract_b")
             job = create_job(self.store, self._tools, payload, defer_preparation=True)
             return self._job_snapshot(job)
 
@@ -740,8 +753,25 @@ class StudioCalibrationService:
                 "scene_job_ids": scene_ids,
                 "b_camera_workflow": True,
             }
+            self._require_native_solver("solve_b")
             job = create_job(self.store, self._tools, payload, defer_preparation=True)
             return self._job_snapshot(job)
+
+    def _require_real_fast_result(self, b_id: str) -> None:
+        """Refuse to install a B result that a FAST contract stub produced (its reports carry "stub": true)."""
+        job = self.store.get(b_id)
+        ids = [b_id, *((job.get("request") or {}).get("parameters", {}).get("scene_job_ids") or [])]
+        for ident in ids:
+            output = self.store.directory(ident) / "output"
+            for count, path in enumerate(output.rglob("*.json") if output.is_dir() else ()):
+                if count >= 2000:
+                    break
+                try:
+                    stub = read_json(path).get("stub") is True
+                except (OSError, ValueError, AttributeError):
+                    continue
+                _require(not stub, "该 B 求解结果来自 FAST 桩程序（stub），不是真实标定，禁止写入设备；"
+                                   "请部署真实的 FAST-Calib2 工具后重新提取和求解")
 
     def prepare_b_installation(self, data: dict) -> dict:
         with self._lock:
@@ -752,6 +782,7 @@ class StudioCalibrationService:
             port = data.get("port", 18088)
             _require(isinstance(host, str) and bool(host.strip()), "请提供 4VL 设备地址")
             _require(isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535, "设备端口无效")
+            self._require_real_fast_result(b_id)
             directory, receipt = prepare_install(self.store, settings, b_id, host.strip(), port)
             return {**receipt, "archive": str(directory), "state": "prepared"}
 
@@ -763,6 +794,8 @@ class StudioCalibrationService:
             ident = job_id(install_id)
             state = archive_status(settings, ident)
             _require(state["state"] == "prepared", f"当前安装包状态为 {state['state']}，不能重复执行写入")
+            receipt = read_json(archive_directory(settings, ident) / "receipt.json")
+            self._require_real_fast_result(job_id(receipt.get("b_job_id", "")))
             return launch_install(self.store, settings, ident)
 
     def get_installation_status(self, install_id: str) -> dict:
@@ -836,6 +869,7 @@ class StudioCalibrationService:
                 "sn": data.get("sn", ""),
                 "capture_job_id": data.get("capture_job_id"),
             }
+            self._require_native_solver("export_vins")
             job = create_job(self.store, self._tools, payload, defer_preparation=True)
             return self._job_snapshot(job)
 
@@ -846,7 +880,9 @@ class StudioCalibrationService:
                 "model": "4VL",
                 "sn": data.get("sn", ""),
                 "export_job_ids": data.get("export_job_ids", []),
+                "solve_parameters": data.get("solve_parameters") or self._vins_solve_parameters(),
             }
+            self._require_native_solver("solve_vins")
             job = create_job(self.store, self._tools, payload, defer_preparation=True)
             return self._job_snapshot(job)
 
@@ -928,8 +964,6 @@ class StudioCalibrationService:
                 (self.store.directory(ident) / "cancel-requested").touch(exist_ok=True)
                 if job["kind"] == "capture_vins":
                     (self.store.directory(ident) / "stop-requested").touch(exist_ok=True)
-                else:
-                    self.runtime.cleanup_containers(ident)
         return {"cancel_requested": True, "job_id": ident}
 
     def job_live(self, ident: str) -> dict:
